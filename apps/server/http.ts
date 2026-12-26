@@ -1,0 +1,75 @@
+import Fastify from 'fastify'
+import websocket from '@fastify/websocket'
+import { readFile, readdir } from 'node:fs/promises'
+import type { Prompt } from '../../packages/protocol'
+import { Workbench, UserError, type Driver } from './workbench'
+
+/**
+ * 单用户回环服务。所有页面与 API 同源；同时校验实际监听端口、Host、Origin 和非简单请求头。
+ * WebSocket 只携带失效通知，不接受指令。重连后加载快照即可，无需补发用户消息。
+ */
+export async function server(driver: Driver, serveUI = true) {
+  const app = Fastify({ bodyLimit: 256 * 1024 })
+  app.addHook('onRequest', async (req, reply) => {
+    const host = `127.0.0.1:${req.raw.socket.localPort}`
+    const origin = req.headers.origin
+    const ws = !!req.headers.upgrade
+    if (req.headers.host !== host || ((ws || origin !== undefined || req.method !== 'GET') && origin !== `http://${host}`) ||
+        (req.headers['sec-fetch-site'] && !['same-origin','none'].includes(req.headers['sec-fetch-site'])) ||
+        (req.url.startsWith('/api/') && req.headers['x-workbench'] !== '1')) {
+      return reply.code(403).send({ error: '仅允许本机工作台请求' })
+    }
+    reply.headers({ 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin',
+      'content-security-policy': `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'` })
+  })
+  app.setErrorHandler((error, _req, reply) => {
+    if (error instanceof UserError) return reply.code(error.status).send({ error: error.message })
+    return reply.code(500).send({ error: '本地服务请求失败，请检查工作区与 Pi 配置' })
+  })
+  await app.register(websocket, { options: { maxPayload: 1024 } })
+  let timer: NodeJS.Timeout | undefined
+  const bench = new Workbench(driver, () => {
+    // 高频 token 合并为一次刷新；慢连接不积压正文，关闭后由客户端自动恢复快照。
+    timer ??= setTimeout(() => {
+      timer = undefined
+      for (const client of app.websocketServer.clients) {
+        if (client.bufferedAmount > 4096) client.terminate()
+        else if (client.readyState === 1) client.send('change')
+      }
+    }, 80)
+  })
+  // 首次 GET 建立页面与本次服务的关联。旧页面必须完整重载，不允许用上一次授权访问新工作区。
+  app.addHook('preHandler', async req => {
+    const instance = req.headers['x-workbench-instance']
+    if ((instance !== undefined || req.method === 'POST') && instance !== bench.instance) {
+      throw new UserError('工作台服务已重启，请重新加载页面并确认项目', 409)
+    }
+  })
+  app.get('/events', { websocket: true }, socket => { socket.on('error', () => socket.terminate()) })
+  app.get<{Querystring: { thread?: string }}>('/api/state', req => bench.snapshot(req.query.thread))
+  app.post<{Body: Prompt}>('/api/prompt', (req, reply) => reply.code(202).send({ id: bench.start(req.body) }))
+  app.post<{Params: { id: string; runId: string }}>('/api/stop/:id/:runId', (req, reply) => {
+    bench.stop(req.params.id, req.params.runId)
+    return reply.code(204).send()
+  })
+  app.get<{Params: { project: string }}>('/api/review/:project', async req => {
+    const id = req.params.project
+    if (!driver.projects.some(p => p.id === id)) throw new UserError('工作区不存在', 404)
+    try { return await driver.review(id) }
+    catch { throw new UserError('无法读取差异。请检查 Git 工作区或差异是否超过 2 MiB。', 422) }
+  })
+  // 从构建产物生成固定路由，不让请求 URL 决定磁盘路径。只服务入口与打包生成的脚本、样式。
+  if (serveUI) {
+    const dist = new URL('../web/dist/', import.meta.url)
+    const index = await readFile(new URL('index.html', dist))
+    app.get('/', (_, reply) => reply.type('text/html; charset=utf-8').send(index))
+    for (const file of await readdir(new URL('assets/', dist), { withFileTypes: true })) {
+      if (!file.isFile() || !/^[\w.-]+\.(js|css)$/.test(file.name)) continue
+      const data = await readFile(new URL(`assets/${file.name}`, dist))
+      const type = file.name.endsWith('.js') ? 'text/javascript' : 'text/css'
+      app.get(`/assets/${file.name}`, (_, reply) => reply.type(type).send(data))
+    }
+  }
+  app.addHook('onClose', async () => { await bench.close(); clearTimeout(timer) })
+  return app
+}
