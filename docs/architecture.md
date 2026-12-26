@@ -87,7 +87,7 @@ node tests/desktop.mjs "$qa/Pi Workbench.app"
 
 `tests/management-fixture.ts` 和 `mcp-peer.mjs` 验证真实 SDK 的工具列表、引导顺序、独立侧聊、后续轮次无工具、双传输握手、撤权与子进程退出。`tests/controls.test.ts` 覆盖统计、回执、取消竞态、版本冲突、配置保护、无状态协议拒绝和 HTTP DELETE。
 
-`tests/settings.test.ts` 覆盖类型边界、键盘、提醒过期与并发冲突；`tests/settings-fixture.ts`、`tests/gateway-fixture.ts` 验证迁移、双实例认证、受控模型与工具访问。分项证据与限制见[设置验收矩阵](settings-acceptance.md)。
+`tests/settings.test.ts` 覆盖类型边界、键盘、提醒过期与并发冲突；`tests/settings-fixture.ts` 验证迁移、双实例认证与工具访问。`tests/gateway-stream-fixture.ts` 通过三个回环协议端点核对同名模型路由、认证头、探测与正式请求的指令隔离及流式回答。`tests/gateway-fixture.ts` 另测重定向、损坏配置和撤权。分项证据与限制见[设置验收矩阵](settings-acceptance.md)。
 
 ## 手工回归与视觉基准
 

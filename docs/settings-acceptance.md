@@ -19,9 +19,9 @@
 | 选项与对照 | 入口 / 保存 | 实际效果与默认值 | 冷启动证据 |
 | --- | --- | --- | --- |
 | 语言：P 六语言；C `S.ide.language`（桌面入口待核） | 通用 B / B、W | 默认简中；自动、简中、繁中、英语、韩语、俄语、阿拉伯语。B 逐一切换标题、MCP 类别及 `lang/dir`；T 验证系统语言回退 | W 英文输入框标签；并非全应用六语翻译 |
-| 主题：P 预设；C `S.appearance.mode/themePreset/separateModes` | 外观 B / B、W | 默认跟随系统、中性。11 种主配色，深色可共用或另选。B 浅色暖沙→深色松夜，另测 Zenburn；T 校验枚举和旧数据 | W 主配色暖沙、深色松夜，实际使用松夜 |
+| 主题：P 预设；C `S.appearance.mode/themePreset/separateModes` | 外观 B / B、W | 默认跟随系统、中性。11 种主配色，深色可共用或另选。B 模拟系统明暗变化，未重新保存即从暖沙切到松夜再切回暖沙；另测 Zenburn。T 校验枚举和旧数据 | W 主配色暖沙、深色松夜，实际使用松夜 |
 | 字体与字重：P 界面、等宽；C `S.appearance.ui/content/code` | 外观 B / B、W | 本机字体，留空系统栈；两组字重 100–600，默认 400。B 输入框 Menlo/500，代码预览 Monaco/600，RTL 下代码保持 LTR | W 输入框 Menlo/500，等宽设置验文件 |
-| 字号：P 聊天与终端；C `S.appearance.uiFontSize` 等 | 外观 B / B、W | 界面 12–20、聊天 12–24、代码与终端 11–24，默认 14/15/13。B 最大字号下检查十页和代码预览；终端未单独量测 | W 聊天 19px；界面/代码 16 验文件 |
+| 字号：P 聊天与终端；C `S.appearance.uiFontSize` 等 | 外观 B / B、W | 界面 12–20、聊天 12–24、代码与终端 11–24，默认 14/15/13。B 最大字号下检查十页和代码预览；另测终端输入与日志区的计算样式 | W 聊天 19px；界面/代码 16 验文件。B 更换服务进程和端口后，终端两处仍为 Monaco/23px/600、LTR |
 | 内容宽度、减动画（补充） | 外观 B / B、W | 宽 600–2000，默认 736，受可用空间约束；减动画默认关。B 测得 900px；恢复默认仅改该分类 | W 根节点宽度变量与动画标识 |
 | Enter：P `enterSendMode`；C `S.general.enterBehavior` | 通用 B / B、W | 默认 Enter；另有始终按 ⌘/Ctrl、仅多行按修饰键。B 多行裸 Enter 不提交，Ctrl+Enter 一条请求、一条回答；T 覆盖 Shift、IME 229 和组合输入 | W 修饰键提示；未在冷启动后逐键重复 |
 | 运行中输入：P 引导与追加；C `S.general.followUpQueueMode`（相邻） | 通用 B / W | 默认 Steer，Alt 反转，可交换。S 实际验证一次引导、独立侧聊和 FIFO Follow-up。不是一次送达全部消息；最多一条待引导、八条追加 | W `followUp` 验文件 |
@@ -36,9 +36,9 @@
 | --- | --- | --- | --- |
 | 模型：P 目录与筛选；C `S.agent.modelPicker` | 模型 B / W、N | 搜索、筛选结果启停、星标默认或跟随 Pi。B/W 演示模型切换，S 不可用时阻止旧草稿发送，不静默换供应商 | N 只剩启用模型，默认值正确 |
 | 思考档位：P 模型规格；C `S.agent.modelFeatures.reasoningEfforts` | 模型 B / N | 只列 SDK 支持档位，按供应商和模型隔离。S 校验请求与历史记录；不保证每个模型都有七档 | N `off` 并完成一次请求 |
-| 自定义端点（补充，C 未确认为通用密钥编辑器） | 模型供应商 B / S、N | 支持 OpenAI Completions、Responses、Anthropic Messages。模型 ID、推理能力、上下文和输出上限。远程 HTTPS 需 `PW_MODEL_` 专用变量名。B 测试 `OK`，S 三适配器均验证禁重定向 | N Completions 的首次真实 SDK 请求命中指定回环端点；另两种未做成功上游互通 |
+| 自定义端点（补充，C 未确认为通用密钥编辑器） | 模型供应商 B / S、N | 支持 OpenAI Completions、Responses、Anthropic Messages。模型 ID、推理能力、上下文和输出上限。远程 HTTPS 需 `PW_MODEL_` 专用变量名。B 测试 `OK`。S 三种协议均验证探测、流式会话和禁止重定向 | N 仅 Completions 做包内冷启动；三种上游均为回环模拟，不代表公网服务互通 |
 | 技能来源、搜索、预览：P 技能；C `S.nav.skills-settings`、`skills.page/card` | Skills B / 查询无需保存 | B 按用户、项目、自建、插件筛选，查看正文。用户目录只读；项目需 `--resources`。同名冲突不按扫描顺序执行 | N 插件技能可调用；磁盘预览 — |
-| 隐藏与禁用：P 提示目录；C `skills.card.enableSkill/disableSkill`（相邻） | Skills B / S | 自动目录仅在 `--resources` 且允许 `wb_read` 的编码轮次出现。支持筛选后批量列出/隐藏。S 隐藏后仍可显式调用，禁用则拒绝；批量按钮未单独端到端验证 | — |
+| 隐藏与禁用：P 提示目录；C `skills.card.enableSkill/disableSkill`（相邻） | Skills B / B、S | 自动目录仅在 `--resources` 且允许 `wb_read` 的编码轮次出现。S 隐藏后仍可显式调用，禁用则拒绝。B 筛选命中三项，仅两项可批量隐藏 | B 重启服务后两项仍隐藏，手动项、筛选外条目和四项启用状态不变；批量列出后隐藏列表为空 |
 | 新建、编辑、移除和调用技能（相邻） | Skills B / B、S | 自建文本或插件资源不写 Pi 目录。B 重名保留正文，改名保存后插入 `/skill:name`；S 请求包含展开后的正文 | N 核对插件技能实际进入模型请求 |
 | 插件：P 安装与管理；C `S.nav.plugins-settings`、`plugins.management`（部分） | 插件 B / B、S、N | 可搜索、预览、安装、替换清单、启停、移除。仅文本技能和 MCP 声明；编辑器导入后默认关。B 伪造索引被拒，启用后包内技能不能编辑自建项；S 关闭后撤出资源 | N 同一包的技能与项目 MCP 都实际可用 |
 | 命令与目录：P MCP；C `S.mcp.detail` | MCP 服务 B / S | stdio 绝对路径，逐行参数，项目内真实子目录；固定 PATH 与显式变量。S 验证真实进程 cwd、映射、工具枚举和退出，越界链接、缺变量拒绝 | — |
@@ -49,12 +49,13 @@
 | 全局自定义指令（补充） | 工具与指令 B / S、N | 新轮次生效，不写 `AGENTS.md`，普通状态快照与供应商测试不含指令 | N 模型实际收到指令 |
 | 本地同步与项目边界（工作台专有） | 同步与权限 B / 启动参数 | 列出项目、外部活跃及文件、编码、终端、资源权限。自动发现仅跟随磁盘，不接管外部任务 | W 只读检查，不展开私人会话 |
 
-## 失败场景和判据
+## 运行结果、失败场景和判据
 
 | 用例 | 通过条件及证据 |
 | --- | --- |
 | 旧版迁移、损坏或锁冲突 | `settings-fixture.ts` 读取旧技能，保存后新文件 0600，旧文件逐字节不变；`controls.test.ts` 验证损坏、链接及锁冲突不覆盖。旧版本继续使用旧文件。 |
 | 并发、断线、回执丢失 | `settings.test.ts` 同版本并发写恰有一次成功、一次 409。B 冲突保留草案；接受后丢响应时未重发，重载可核对落盘值。 |
+| 供应商正常回复 | `gateway-stream-fixture.ts` 三种协议使用同名模型，保存零请求。各一次探测、一次普通会话，检查路径、认证头和指令隔离。每次会话把两段增量还原为一条完整回答，状态为 `done`，没有重复投递。 |
 | 供应商重定向及撤权 | `gateway-fixture.ts` 三协议分别跑测试与正式请求，六次首跳、跨端口接收为零。设置损坏冷热启动均不可发。分别在 Steer 入队前、入队后撤权，后者即使被 SDK 取走也没有第二个 HTTP 请求。 |
 | OAuth 并发与撤权 | `settings-fixture.ts` 错 ID 取消失败；禁用再还原、跨驱动注销后迟到回调不兑换；相同令牌重新登录后旧审批不能执行；握手期间注销只收到 `initialize`。B 页面刷新恢复第二项，取消后第一项仍可继续。 |
 | 工具与环境隔离 | `coding-fixture.ts` 订单红测→实际修改两文件→绿测→独立终端复测。模型 Bash、手动终端和五次 Git 调用均未继承专用变量。`mcp-peer.mjs` 只收到声明的映射。不是对任意获批程序的安全隔离保证。 |
@@ -70,7 +71,7 @@ corepack pnpm accept
 corepack pnpm accept:mac
 ```
 
-0.5.0 本机记录：7 个 Vitest 文件、48 项通过。两次 WebKit 启动核对完整 `ui`，第二次文件字节不变；包内资源验证另用两个进程。安装包测试入口为 `tests/desktop.mjs`。CI 不运行 macOS 专项或人工浏览器步骤。
+0.5.0 本机记录：交付包在 48 项测试通过后构建；补入三协议成功路径后，7 个 Vitest 文件共 49 项通过。补测未改应用代码。两次 WebKit 启动核对完整 `ui`，第二次文件字节不变；包内资源验证另用两个进程。安装包测试入口为 `tests/desktop.mjs`。CI 不运行 macOS 专项或人工浏览器步骤。
 
 复现 Chromium 操作时，先构建，再用以下隔离夹具，不要指定个人 Pi 目录。访问它打印的回环地址。所有演示登录仅用于回环模拟，不用真实账号。按 Ctrl+C 退出。
 
@@ -85,6 +86,34 @@ env -i HOME="$home" USERPROFILE="$home" PATH="$PATH" PI_CODING_AGENT_DIR="$home/
 2. 在同一夹具的两个测试窗口编辑同一版本。先保存一边，再保存另一边。检查冲突、草案和重载，不能只看提示文字。
 3. 将 `login` 的**本机模拟**地址再配置为另一个 DCR 服务；在两个窗口分别发起登录，不打开外站。刷新第二个窗口，确认恢复正确的服务，取消后另一个仍可继续。不要记录完整授权链接。
 4. 连接测试只选择夹具中的 `lab` 和 `web`。核对固定模型回复以及工具 `echo`。再测试多行按键和过程展开。重复步骤前先检查任务、审批和草稿，避免重复执行。
+
+### 补测：终端样式和批量技能可见性
+
+这项检查使用另一个全新临时目录。只查看空终端，不执行命令。首次准备四个测试技能：
+
+```sh
+home=$(mktemp -d "${TMPDIR:-/tmp}/workbench-pi-XXXXXXXX") || exit 1
+mkdir "$home/project"
+for name in ui-match-a ui-match-b ui-match-manual ui-excluded; do
+  manual=false
+  if [ "$name" = ui-match-manual ]; then manual=true; fi
+  mkdir -p "$home/agent/skills/$name"
+  printf '%s\n' '---' "name: $name" 'description: temporary UI fixture' \
+    "disable-model-invocation: $manual" '---' 'demo body' > "$home/agent/skills/$name/SKILL.md"
+done
+```
+
+在同一个 shell 内执行以下命令。两次启动复用这个临时目录，不再运行上面的准备步骤：
+
+```sh
+env -i HOME="$home" USERPROFILE="$home" PATH="$PATH" PI_CODING_AGENT_DIR="$home/agent" \
+  PI_SKIP_VERSION_CHECK=1 node --import tsx apps/server/main.ts \
+  --workspace "$home/project" --resources --terminal --port 0
+```
+
+1. 打开输出的地址。没有模型是预期结果。技能页搜索 `ui-match`，应显示三项。选择「隐藏匹配项 (2)」。
+2. 在外观页选择跟随系统、日间暖沙、夜间松夜，等宽字体 `Monaco`、字号 23、字重 600。保存后打开右侧终端，核对 `.terminal-input input` 和 `.terminal-log` 的计算样式。
+3. 按 Ctrl+C 结束该测试服务，重启并打开新地址。核对终端和四项技能状态，再搜索 `ui-match`，选择「列出匹配项 (2)」并保存。确认隐藏列表已清空，外观没有改变。最后按 Ctrl+C 退出。
 
 ## 不计入等价交付的项目
 
