@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+.env*
+.pi/
+*.log
+*.local
+.DS_Store
+*.pem
+*.key
+*.jsonl
+*.sqlite*
+playwright-report/
+test-results/
