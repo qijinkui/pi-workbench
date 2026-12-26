@@ -21,7 +21,8 @@ const agent=join(home,'agent'), project=join(home,'demo project')
 const env={HOME:home,USERPROFILE:home,PI_CODING_AGENT_DIR:agent,PI_SKIP_VERSION_CHECK:'1',TSX_DISABLE_CACHE:'1',
   PATH:`/usr/bin:/bin:/usr/sbin:/sbin:${join(resources,'bin')}`}
 let requests=0,sessionId
-const nonce=randomUUID()
+const nonce=randomUUID(),mcpCalls=[]
+let storedConfig,modelCalls=0
 const upstream=createServer(async(req,res)=>{
   if (req.url==='/api/agent/running') {
     assert.equal(req.method,'GET');assert.equal(req.headers.cookie,undefined)
@@ -29,6 +30,25 @@ const upstream=createServer(async(req,res)=>{
   }
   let body=''
   for await(const chunk of req)body+=chunk
+  // 资源冷启动单独计数。保存或开机自动连接、重复请求、漏掉指令或恢复禁用工具都应让验收失败。
+  if(req.url==='/settings/mcp'){
+    const message=JSON.parse(body);mcpCalls.push(message.method)
+    assert(req.headers.authorization==='Bearer '+nonce)
+    if(!message.id){res.writeHead(202);res.end();return}
+    const result=message.method==='initialize'?{protocolVersion:message.params.protocolVersion,serverInfo:{name:'cold',version:'1'},capabilities:{tools:{}}}:{tools:[{name:'echo',inputSchema:{type:'object'}}]}
+    res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({jsonrpc:'2.0',id:message.id,result}));return
+  }
+  if(req.url==='/settings/v1/chat/completions'){
+    modelCalls++
+    const request=JSON.parse(body)
+    assert(req.headers.authorization==='Bearer '+nonce);assert.equal(request.model,'cold')
+    assert(body.includes('cold-skill-body')&&body.includes('cold-instruction')&&body.includes('wb_read')&&body.includes('wb_mcp')&&!body.includes('wb_bash'))
+    res.writeHead(200,{'content-type':'text/event-stream'})
+    for(const [delta,finish_reason] of [[{role:'assistant',content:'cold-result'},null],[{},'stop']]){
+      res.write(`data: ${JSON.stringify({id:'cold',model:'cold',object:'chat.completion.chunk',created:1,choices:[{index:0,delta,finish_reason}]})}\n\n`)
+    }
+    res.end('data: [DONE]\n\n');return
+  }
   requests++
   const model=JSON.parse(body).model
   const valid=body.includes('reply-to-bundle') && !body.includes('默认模型草稿') && (requests===1?model==='offline':
@@ -42,11 +62,38 @@ const upstream=createServer(async(req,res)=>{
   res.end('data: [DONE]\n\n')
 })
 
+/** 首个服务只负责保存；第二个服务使用全新实例、随机票据和相同临时目录，必须能实际解析插件、连接并发出模型请求。 */
+async function verifyResources(step,projectId,get,post) {
+  const path='settings/'+projectId,state=await get(path),base=`http://127.0.0.1:${upstream.address().port}/settings`
+  assert.equal(modelCalls,0);assert.deepEqual(mcpCalls,[])
+  if(step==='write'){
+    const pack={name:'sample',version:'1',enabled:true,skills:[{name:'cold-demo',body:'cold-skill-body',description:'demo'}],
+      servers:[{name:'cold',enabled:true,transport:'http',target:base+'/mcp',bearerEnv:'PW_MCP_COLD',project:projectId,args:[]}]}
+    const gateway={name:'test',api:'openai-completions',baseUrl:base+'/v1',keyEnv:'PW_MODEL_COLD',models:[{id:'cold',contextWindow:8192,maxTokens:1024,reasoning:false}]}
+    const added=await post(path,{revision:state.revision,config:{...state.config,packs:[pack],gateways:[gateway],instructions:'cold-instruction',disabledTools:['bash']}})
+    const id=added.catalog.find(m=>m.name==='cold').id
+    storedConfig=(await post(path,{revision:added.revision,config:{...added.config,defaultModel:id,depths:{[id]:'off'},disabledModels:['fixture/'+nonce]}})).config
+    assert.equal(modelCalls,0);assert.deepEqual(mcpCalls,[]);return
+  }
+  assert.deepEqual(state.config,storedConfig)
+  const snap=await get('state');assert.equal(snap.models.length,1);assert.equal(snap.defaultModel,storedConfig.defaultModel)
+  assert.equal(snap.models[0].preferred,'off');assert(!JSON.stringify(snap).includes('cold-instruction'))
+  assert.deepEqual(await post('mcp/'+projectId,{name:'cold',revision:state.revision,confirm:true}),{tools:['echo'],count:1})
+  assert.deepEqual(mcpCalls,['initialize','notifications/initialized','tools/list'])
+  const {id}=await post('prompt',{project:projectId,access:'coding',model:snap.defaultModel,level:'off',text:'/skill:cold-demo test',requestId:randomUUID()})
+  for(let n=0;n<80;n++){
+    const {selected}=await get('state?thread='+encodeURIComponent(id))
+    if(!selected.runId){assert.equal(selected.phase,'done');assert.equal(selected.messages.at(-1).text,'cold-result');assert.equal(modelCalls,1);return}
+    await pause(80)
+  }
+  assert.fail('冷启动模型未按期返回')
+}
+
 /** 每轮启动使用不同票据。管道 EOF 后必须正常退出，不能仅凭页面关闭判定服务回收。 */
-async function verify(restarted) {
+async function verify(restarted,step) {
   const ticket=randomUUID()+randomUUID()
-  const child=spawn(join(resources,'bin/node'),['--import','tsx','apps/server/main.ts','--port','0','--desktop','--history','--workspace',project],
-    {env,cwd:join(resources,'runtime'),stdio:['pipe','pipe','inherit']})
+  const child=spawn(join(resources,'bin/node'),['--import','tsx','apps/server/main.ts','--port','0','--desktop','--history','--workspace',project,...(step?['--tools']:[])],
+    {env:step?{...env,PW_MODEL_COLD:nonce,PW_MCP_COLD:nonce}:env,cwd:join(resources,'runtime'),stdio:['pipe','pipe','inherit']})
   const exited=once(child,'exit')
   const lines=createInterface({input:child.stdout})
   const deadline=setTimeout(()=>child.kill('SIGKILL'),20000)
@@ -65,8 +112,15 @@ async function verify(restarted) {
     }
     const {projects,threads,instance,models}=await get('state')
     assert.equal(projects[0].name,'demo project')
-    assert.equal(models.find(m=>m.provider==='fixture')?.id,'fixture/offline')
     headers['x-workbench-instance']=instance
+    if(step){
+      const post=async(path,data)=>{
+        const response=await fetch(`${origin}/api/${path}`,{method:'POST',headers:{...headers,'content-type':'application/json'},body:JSON.stringify(data),signal:AbortSignal.timeout(5000)})
+        assert(response.ok,`${path} ${response.status}`);return response.json()
+      }
+      await verifyResources(step,projects[0].id,get,post);return
+    }
+    assert.equal(models.find(m=>m.provider==='fixture')?.id,'fixture/offline')
     let id
     if(restarted) {
       assert.equal(threads.length,1)
@@ -140,6 +194,23 @@ try {
     await live.catch(()=>{})
   }
   assert.equal(requests,2)
+  // 两次完全独立的桌面进程，不复用端口、WebKit 存储或 HTTP 票据。第二次只读 UI 与持久化结果。
+  let saved
+  for(const step of ['save','check']) {
+    const result=await exec(join(app,'Contents/MacOS/Workbench'),['--fixture-test'],{
+      env:{...env,PW_FIXTURE_ID:nonce,PW_FIXTURE_PORT:String(upstream.address().port),PW_PREFERENCES_TEST:step},cwd:home,timeout:40000})
+    assert(result.stdout.includes('desktop-webkit-smoke-ok'))
+    const body=await readFile(join(agent,'workbench-v2.json'),'utf8'),{ui}=JSON.parse(body)
+    // 明暗配色必须分别落盘。页面另核对深色生效值、字体、快捷键和隐藏状态；仅凭文件存在不能判定成功。
+    assert.deepEqual(ui,{language:'en',theme:'dark',palette:'sand',darkPalette:'pine',uiSize:16,chatSize:19,codeSize:16,width:900,
+      uiWeight:500,codeWeight:600,uiFont:'Menlo',codeFont:'Monaco',spellcheck:false,showContext:false,expanded:true,
+      sendKey:'modifier',shortcut:'followUp',reducedMotion:true,completion:'always',attention:'background',systemAlerts:false})
+    if(saved)assert.equal(body,saved);saved=body
+    assert.equal(requests,2)
+  }
+  console.log('desktop-settings-cold-restart-ok')
+  await verify(false,'write');await verify(true,'read');assert.equal(requests,2)
+  console.log('desktop-resources-cold-restart-ok')
   console.log('desktop-draft-revision-recovery-ok')
   console.log('desktop-live-model-fork-ok')
   console.log('desktop-webkit-sdk-restart-ok')

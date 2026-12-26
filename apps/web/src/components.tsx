@@ -2,6 +2,7 @@ import * as Menu from '@radix-ui/react-dropdown-menu'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Check, X } from 'lucide-react'
 import type { ReactNode } from 'react'
+import {useText} from './locale'
 
 /** 原生按钮作为触发器，由 Radix 处理焦点回归、方向键和越界翻转。 */
 export function Popup({ label, trigger, children, className = 'icon', align = 'start', side = 'bottom' }: {
@@ -26,9 +27,10 @@ export const Divider = Menu.Separator
 
 /** 弹窗统一管理遮罩和焦点陷阱；通过 Escape、关闭按钮或遮罩关闭，不提交未确认表单。 */
 export function Modal({ title, close, children, wide }: { title: string; close: () => void; children: ReactNode; wide?:boolean }) {
+  const {t}=useText()
   return <Dialog.Root open onOpenChange={open => { if (!open) close() }}><Dialog.Portal>
     <Dialog.Overlay className="overlay"/><Dialog.Content className={wide?'modal wide':'modal'} aria-describedby={undefined}>
-      <header><Dialog.Title>{title}</Dialog.Title><Dialog.Close className="icon" aria-label="关闭"><X size={16}/></Dialog.Close></header>
+      <header><Dialog.Title>{title}</Dialog.Title><Dialog.Close className="icon" aria-label={t('close')}><X size={16}/></Dialog.Close></header>
       {children}
     </Dialog.Content>
   </Dialog.Portal></Dialog.Root>

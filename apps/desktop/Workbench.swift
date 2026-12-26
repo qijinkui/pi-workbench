@@ -1,10 +1,11 @@
 import AppKit
 import WebKit
+import UserNotifications
 
 /// 只托管本应用启动的回环服务。目录选择、进程和临时访问凭证由原生窗口持有，
 /// 页面不能提交路径、传递启动参数、读取凭证或把窗口导航到另一个供应商页面。
 @main @MainActor
-final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKScriptMessageHandlerWithReply, UNUserNotificationCenterDelegate {
     private let offline = CommandLine.arguments.contains("--smoke-test")
     private let fixture = CommandLine.arguments.contains("--fixture-test")
     private var smoke: Bool { offline || fixture || CommandLine.arguments.contains("--check-live") }
@@ -42,6 +43,7 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         content.addSubview(status)
         NSLayoutConstraint.activate([status.centerXAnchor.constraint(equalTo: content.centerXAnchor), status.centerYAnchor.constraint(equalTo: content.centerYAnchor)])
         if !smoke {
+            UNUserNotificationCenter.current().delegate = self
             configureMenu()
             window.makeKeyAndOrderFront(nil)
         } else {
@@ -173,6 +175,7 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.userContentController.add(self, name: "openWorkspace")
+        if !smoke { config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "workbenchAlerts") }
         config.userContentController.addUserScript(WKUserScript(source: "document.documentElement.dataset.desktop='true'", injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         let web = WKWebView(frame: window.contentView!.bounds, configuration: config)
         web.autoresizingMask = [.width, .height]; web.navigationDelegate = self; web.uiDelegate = self
@@ -188,6 +191,43 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         guard message.webView === view, message.frameInfo.isMainFrame, message.frameInfo.request.url == address,
               message.name == "openWorkspace", message.body as? String == "choose" else { return }
         choose()
+    }
+    /// 选择“始终”或手动测试时，前台也申请展示横幅。最终是否展示仍由 macOS 的通知与专注设置决定。
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                              withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list])
+    }
+
+    /// 系统通知只接受受信顶层页面的枚举值，不接收正文、路径、审批参数或 URL。查询权限和发送均不自动弹窗。
+    /// 权限请求由用户在设置页单击触发。异步返回前复核窗口归属，避免换项目后投递上一实例事件。
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+        guard !smoke, let source = view, message.webView === source, message.frameInfo.isMainFrame,
+              message.frameInfo.request.url == address, message.name == "workbenchAlerts" else {
+            replyHandler("unavailable", nil); return
+        }
+        let data = message.body as? [String: String]
+        let action = message.body as? String ?? "notify"
+        let labels = ["zh-CN":["测试通知","任务完成","任务失败","需要审批"], "en":["Test notification","Task finished","Task failed","Approval required"],
+                      "zh-TW":["測試通知","工作完成","工作失敗","需要核准"], "ko":["알림 테스트","작업 완료","작업 실패","승인 필요"],
+                      "ru":["Тест уведомления","Задача завершена","Ошибка задачи","Нужно подтверждение"], "ar":["اختبار الإشعار","اكتملت المهمة","فشلت المهمة","مطلوب موافقة"]]
+        Task { @MainActor [weak self, weak source] in
+            let center = UNUserNotificationCenter.current()
+            do {
+                if action == "request" { _ = try await center.requestAuthorization(options: [.alert]) }
+                let settings = await center.notificationSettings()
+                guard let self, let source, source === self.view, !self.terminating else { replyHandler("unavailable", nil); return }
+                guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else {
+                    replyHandler(settings.authorizationStatus == .denied ? "denied" : "default", nil); return
+                }
+                if action == "request" || action == "status" { replyHandler("granted", nil); return }
+                guard let language = data?["language"], let localized = labels[language], let kind = data?["kind"],
+                      let index = ["test", "completion", "failed", "attention"].firstIndex(of: kind) else { replyHandler("unavailable", nil); return }
+                let content = UNMutableNotificationContent(); content.title = "Pi Workbench"; content.body = localized[index]
+                try await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+                replyHandler("submitted", nil)
+            } catch { replyHandler("unavailable", nil) }
+        }
     }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         if webView === view, let url = action.request.url, url == address, action.targetFrame?.isMainFrame == true {
@@ -220,7 +260,33 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
     /// 在真实 WebKit 中选择不同模型、发送、核对派生与回复。任何失败均由超时或退出码报告。
     private func probe(_ web: WKWebView) {
         let code: String
-        if fixture {
+        if fixture, let stage = ProcessInfo.processInfo.environment["PW_PREFERENCES_TEST"], ["save", "check"].contains(stage) {
+            // 同一隔离 HOME 两次完整启动，随机端口、Cookie 和 WebKit 存储均不同。只有首轮由 UI 保存设置。
+            code = """
+            (()=>{const q=s=>document.querySelector(s),root=document.documentElement,p=q('#prompt');
+            if(!p||!q('.brand'))return 'loading';if(document.cookie.includes('pw_session='))return 'unsafe';
+            if(root.dataset.theme==='dark'&&root.dataset.palette==='pine'&&getComputedStyle(p).fontSize==='19px'&&
+               root.lang==='en'&&p.getAttribute('aria-label')==='Message'&&!p.spellcheck&&p.title===''&&
+               root.dataset.motion==='reduce'&&getComputedStyle(p).fontWeight==='500'&&getComputedStyle(p).fontFamily.includes('Menlo')&&
+               getComputedStyle(root).getPropertyValue('--chat-width')==='900px'&&!q('.context-limit')&&q('.send')?.title.includes('Ctrl')){
+              if('\(stage)'==='check'||q('.settings-notice'))return 'ok'}
+            if('\(stage)'==='check')return 'waiting';
+            const step=window.settingStep||0,click=s=>{const b=q(s);if(b&&!b.disabled){window.settingStep=step+1;b.click()}};
+            const set=(name,value)=>{const el=q('[name='+name+']');if(!el)return;window.settingStep=step+1;
+              Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value').set.call(el,value);
+              el.dispatchEvent(new Event(el.tagName==='SELECT'?'change':'input',{bubbles:true}))};
+            switch(step){case 0:click('.sidebar footer button');break;case 1:set('language','en');break;
+              case 2:click('[name=spellcheck]');break;case 3:click('[name=showContext]');break;
+              case 4:set('sendKey','modifier');break;case 5:set('shortcut','followUp');break;case 6:click('[name=expanded]');break;
+              case 7:click('[data-section=appearance]');break;case 8:set('theme','dark');break;case 9:set('palette','sand');break;
+              case 10:set('darkPalette','pine');break;case 11:set('chatSize','19');break;case 12:set('width','900');break;
+              case 13:set('uiFont','Menlo');break;case 14:set('uiWeight','500');break;case 15:set('codeSize','16');break;
+              case 16:set('codeWeight','600');break;case 17:set('codeFont','Monaco');break;case 18:set('uiSize','16');break;
+              case 19:click('[name=reducedMotion]');break;case 20:click('[data-section=alerts]');break;
+              case 21:set('attention','background');break;case 22:set('completion','always');break;
+              case 23:click('.settings footer .primary');break}return 'waiting'})()
+            """
+        } else if fixture {
             let nonce = ProcessInfo.processInfo.environment["PW_FIXTURE_ID"]!
             code = """
             (()=>{const q=s=>document.querySelector(s), input=q('#prompt'), model=q('.model');
@@ -261,7 +327,7 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         } else if !offline {
             code = """
             (()=>{const q=s=>document.querySelector(s);if(document.cookie.includes('pw_session='))return 'unsafe';
-            if(!q('#prompt')||!q('.open-project')||!q('[aria-label="同步 Pi 会话与模型"]'))return 'loading';
+            if(!q('#prompt')||!q('.open-project')||!q('[data-action=sync]'))return 'loading';
             if(!q('.model-list')){if(!window.pwRead){window.pwRead=true;q('.model')?.click()}return 'waiting'}
             return ['counts','.folder','.thread-link','.live','[data-model]'].map(s=>s==='counts'?s:document.querySelectorAll(s).length).join(':')})()
             """
@@ -325,6 +391,7 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
     }
     private func discardView() {
         view?.configuration.userContentController.removeScriptMessageHandler(forName: "openWorkspace")
+        view?.configuration.userContentController.removeScriptMessageHandler(forName: "workbenchAlerts", contentWorld: .page)
         view?.stopLoading(); view?.removeFromSuperview(); view = nil; address = nil
     }
     /// 关闭管道让 Node 停止接单并取消运行。只对仍绑定的同一子进程设置退出上限，不匹配端口或进程名杀进程。

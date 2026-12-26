@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · MIT · Web and macOS (Apple Silicon)
 
-A local workspace for the [Pi coding agent](https://pi.dev/). Follow work across projects, approve individual tool calls, run a test command, and review Git changes. The interface is in Simplified Chinese.
+A local workspace for the [Pi coding agent](https://pi.dev/). Follow work across projects, approve individual tool calls, run a test command, and review Git changes. The default is Simplified Chinese. Navigation and core settings support six languages. Some descriptions, server messages and Mac menus still use Chinese or English.
 
 ## Connect to local Pi
 
@@ -20,11 +20,18 @@ Open **http://127.0.0.1:31415** on a trusted single-user machine. With no argume
 
 The app follows saved messages and reads activity IDs from the optional local Pi Web status endpoint. It cannot observe unsaved tokens or approve or stop another process's work. Continuing an external thread creates a separate session. Use the refresh button to rescan sessions and models. If the model or thinking level becomes unavailable, choose a replacement before sending. If the source changes while you write, review the new context and confirm it. If it disappears, open the draft to copy its full text.
 
-## Manage models, skills and MCP
+## Settings in 0.5.0
 
-Open **设置** (Settings) in the lower left. Choose a default model, enable or disable models, and set thinking levels. Pi still manages providers and credentials. **Skills 技能** lists user skills and authorized project skills. Create a text skill, add it to the draft, save, then insert `/skill:name` in the composer. The workbench stores its own choices in `workbench.json` under the Pi agent directory. Demo settings are in memory only.
+Open **设置** in the lower left (⌘/Ctrl+,). Select **通用 → 界面语言 → English**, then **保存设置**. Edits across sections share one draft. After a conflict or a lost response, verify what was saved before reloading. See the [settings comparison and acceptance matrix](docs/settings-acceptance.md) (Chinese).
 
-Under **MCP 服务**, enter an absolute executable path with one argument per line, or a loopback URL such as `http://127.0.0.1:8080/mcp`. Enable and save before testing. Saving never starts the service. **Confirming a test can run local code.** Tests and model access require a trusted workspace with `--tools`. Tool discovery and each model call require separate approval. Existing Pi MCP entries are name-only, not inherited. Do not enter credentials. Remote or authenticated services and the stateless MCP revision are not supported.
+- **General and Appearance:** choose language, send keys, running-task shortcuts, spell checking, activity expansion and the context limit display. Choose system, light or dark mode, 11 palettes, a separate dark palette, fonts, weights, sizes, width and reduced motion.
+- **Notifications:** choose when to alert for completion or approval. System notifications need permission. A submitted notification may still be suppressed by the OS. No push after closing the app.
+- **Models and Providers:** set a default and reasoning levels. Pi manages its own credentials. Add a separate OpenAI Completions, Responses or Anthropic Messages endpoint using a variable name such as `PW_MODEL_KEY`. Confirming a test sends a fixed short prompt and may incur charges.
+- **Skills and Plugins:** filter by source, preview and hide skills from the automatic catalog without disabling manual use. Create a text skill, apply to draft, save, then insert `/skill:name`. Install or update a local JSON manifest with skills and MCP servers. Review and enable it explicitly. No installation scripts run.
+- **Tools and instructions:** restrict individual coding tools. Instructions apply to new turns across projects. They go to the model, not to `AGENTS.md`.
+- **MCP servers:** configure stdio with an absolute executable and project-relative working directory, or Streamable HTTP over HTTPS or IPv4 loopback. Use `PW_MCP_TOKEN` for a Bearer variable name and `$PW_MCP_TOKEN` in a header or environment mapping. OAuth supports auto, DCR and CIMD registration. Saving never starts a server. **Testing can run code.** Tests and login require a trusted project, `--tools`, and enabled MCP. Model tool discovery and each call require separate approval. Pi MCP entries are name-only. Stateless MCP is rejected to prevent automatic replay.
+
+Settings live in `workbench-v2.json` under the Pi agent directory. If absent, the app reads `workbench.json` until the first explicit save. It never updates the old file. Demo settings are in memory only. OAuth access tokens use separate local files (0600), not the system keychain. Never paste secrets into text fields.
 
 ## Build the Mac app
 
@@ -57,8 +64,8 @@ corepack pnpm start --workspace /absolute/path/to/a/trusted/project --history --
 - Use the speech bubble plus button for a separate chat without the main transcript. Recover its draft in the draft list. Stop affects only the selected run. Open the right workspace with ⌘/Ctrl+J for activity, usage, changes, files, terminal and a script-disabled HTTPS preview. Sites may refuse embedding.
 - Expand process statistics for recorded token and cache usage. The collapsed price excludes the separate final answer. Expanded estimates include the answer and attributable tool and compaction usage, not a complete provider invoice.
 - Inspect tracked UTF-8 files up to 256 KiB. Hidden paths, symlinks and common key filenames are excluded. This is not a secret scanner. Git review shows tracked changes against HEAD and untracked names, without staging or restoring files.
-- Run `corepack pnpm accept` for type checking, a Web build, isolated Git and SDK tests with a scripted local provider, and a production dependency audit. `corepack pnpm accept:mac` also builds and verifies a relocated Mac bundle, including a WebKit model switch and fork. Rebuild and restart after UI changes.
+- Run `corepack pnpm accept` for type checking, a Web build, isolated Git and SDK tests with a scripted local provider, and a production dependency audit. `corepack pnpm accept:mac` also builds and verifies a relocated Mac bundle, including a WebKit model switch, fork, and settings recovery across two independent launches. Rebuild and restart after UI changes.
 
-Arbitrary extension execution, subagent management, interactive PTYs, English UI and automatic updates are not included. See [architecture and acceptance tests](docs/architecture.md) (Chinese).
+Arbitrary extension execution, subagent management, interactive PTYs and automatic updates are not included. See [architecture and acceptance tests](docs/architecture.md) (Chinese).
 
 Independent implementation inspired by [Pi Web](https://github.com/agegr/pi-web) and the [Codex desktop app](https://openai.com/index/introducing-the-codex-app/). Not an OpenAI product.

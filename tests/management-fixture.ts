@@ -66,7 +66,7 @@ try {
   const config={...base.config,defaultModel:'local/primary',disabledModels:['local/extra'],depths:{'local/primary':'off' as const},
     snippets:[{name:'own',description:'仅手动',body:'my-instruction-557'}],servers:[peer,{name:'web',target:endpoint+'/mcp',args:[],transport:'http' as const,enabled:true}]}
   manager.save(project,base.revision,config)
-  assert.equal((await stat(join(agent,'workbench.json'))).mode&0o777,0o600)
+  assert.equal((await stat(join(agent,'workbench-v2.json'))).mode&0o777,0o600)
   assert.throws(()=>manager.save(project,base.revision,base.config),/其他窗口/)
   const secondary=await piDriver([],false,true,{discover:true})
   assert.equal(secondary.defaultModel,'local/primary');assert.equal(secondary.models.length,1)

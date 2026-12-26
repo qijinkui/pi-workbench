@@ -91,3 +91,49 @@
   .bar { gap:2px; padding:0 7px }
   .bar-project { display:none }
 }
+
+/* 默认布局不变。按层覆盖已有 px 字号，避免仅根节点变化而聊天、补丁或终端仍然使用旧值。 */
+:root[data-theme] { font-family:var(--ui); font-size:var(--ui-size); font-weight:var(--ui-weight) }
+:root[data-motion=reduce] * { animation:none!important; transition:none!important; scroll-behavior:auto!important }
+:root[data-palette=blue] { --rail:light-dark(#edf3fb,#101a28); --paper:light-dark(#f9fbff,#172235); --soft:light-dark(#eaf1fc,#212e46); --text:light-dark(#172d50,#e5edfa) }
+:root[data-palette=rose] { --rail:light-dark(#fff0f2,#27191e); --paper:light-dark(#fffafb,#21171d); --soft:light-dark(#faeaee,#322129); --text:light-dark(#4b2333,#f8e7ef) }
+:root[data-palette=pine] { --rail:light-dark(#e9f3ee,#10211f); --paper:light-dark(#fbfffd,#152925); --soft:light-dark(#eff7f2,#213632); --text:light-dark(#163f31,#e7f7ed) }
+/* 每个预设都提供明暗两组表面和正文色，用户切换系统外观时不需要重新保存。 */
+:root[data-palette=mist] { --rail:light-dark(#e6f3f3,#102328); --paper:light-dark(#fbfefe,#162b30); --soft:light-dark(#e9f6f6,#21383e); --text:light-dark(#153b42,#dff5f6) }
+:root[data-palette=sand] { --rail:light-dark(#f6efdf,#28231b); --paper:light-dark(#fffdf6,#211e19); --soft:light-dark(#f7f2e7,#332e26); --text:light-dark(#473318,#f8edd6) }
+:root[data-palette=lilac] { --rail:light-dark(#f3edfb,#261d32); --paper:light-dark(#fdfbff,#201929); --soft:light-dark(#f0ebfa,#352942); --text:light-dark(#40285d,#f0e6fe) }
+:root[data-palette=dusk] { --rail:light-dark(#edeefb,#15162a); --paper:light-dark(#fbfbff,#1c1d34); --soft:light-dark(#eff0fc,#2a2b45); --text:light-dark(#302d55,#e8e8ff) }
+:root[data-palette=ember] { --rail:light-dark(#feeee5,#301c16); --paper:light-dark(#fffbf8,#261914); --soft:light-dark(#fff0e8,#3c2921); --text:light-dark(#562612,#ffe7da) }
+:root[data-palette=zenburn] { --rail:light-dark(#e5e6dc,#2f322f); --paper:light-dark(#f7f7ef,#393b39); --soft:light-dark(#eeefe5,#454945); --text:light-dark(#2c3729,#e4e4cf); --sub:light-dark(#51594c,#cccfba) }
+:root[data-palette=contrast] { --text:light-dark(black,white); --paper:light-dark(white,black); --sub:var(--text); --dim:var(--text); --stroke:var(--text); --line:light-dark(#777,#aaa) }
+:root[data-theme] :is(.sidebar,.bar,.shortcuts button,.settings nav button,.setting-row strong,.settings-form,.menu) { font-size:calc(var(--ui-size) - 1px) }
+:root[data-theme] :is(.brand,.modal header) { font-size:var(--ui-size) }
+:root[data-theme] :is(article,#prompt,.side-compose textarea) { font-size:var(--chat-size);font-weight:var(--ui-weight) }
+:root[data-theme] :is(code,pre,.patch pre,.terminal-input input,.terminal-log,.resource-preview) { font-family:var(--mono); font-size:var(--code-size); font-weight:var(--code-weight); direction:ltr; text-align:left; unicode-bidi:isolate }
+@media(min-width:761px) { .stage .column { width:min(var(--chat-width,736px),100% - 48px) } }
+.reminder { position:fixed; bottom:16px; inset-inline-end:20px; z-index:4; background:var(--menu); color:var(--text); padding:8px 12px; display:flex; border-radius:14px; gap:16px; box-shadow:var(--shadow); border:1px solid var(--stroke) }
+.options .setting-row { justify-content:space-between; gap:10px }
+.options select,.options input[type=text] { padding:6px 10px; font:inherit; font-size:13px; background:var(--soft); border:1px solid var(--stroke); border-radius:8px; max-width:100% }
+.options input[type=range] { width:min(42%,200px); margin-inline-start:auto; accent-color:var(--text) }
+.options output { font-size:13px; min-width:4ch; font-variant-numeric:tabular-nums }
+.options .reset-options,.settings-body p+button { margin-block:16px }
+.options .setting-row+p { margin-top:12px }
+.options input:focus-visible,.options select:focus-visible { outline:2px solid #438fe1 }
+.settings nav button,.setting-actions button,.settings-pane footer button,.shortcuts button { white-space:normal; overflow-wrap:anywhere }
+.settings .switch { direction:ltr; flex-shrink:0 }
+.settings .setting-actions,.settings .setting-actions select { max-width:100%; min-width:0 }
+.settings-form input[type=checkbox] { display:inline; width:auto; margin-inline-end:8px }
+.settings-form .model-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); gap:8px; align-items:center }
+.settings-form textarea[name=manifest] { min-height:min(300px,36vh); font-family:var(--mono) }
+.resource-preview { margin-top:16px; white-space:pre-wrap; overflow-wrap:anywhere }
+.reminder button:first-child { padding:4px 8px }
+.context-limit { font-size:11px; white-space:nowrap; min-width:0 }
+:root[dir=rtl] :is(button,.thread-link) { text-align:start }
+:root[dir=rtl] .sidebar .grip { left:-3px; right:auto }
+:root[dir=rtl] .dock .grip { right:-3px; left:auto }
+:root[dir=rtl] .thread .manage { right:auto; left:4px }
+:root[dir=rtl] :is(.setting-actions,kbd,.brand small) { margin-right:auto; margin-left:0 }
+:root[dir=rtl] .thread-link { padding:0 12px 0 34px }
+:root[dir=rtl] :is(.question,.answer) { unicode-bidi:plaintext }
+@media(max-width:760px) { .settings nav button { white-space:nowrap } .settings-pane footer { gap:5px; flex-wrap:wrap } .setting-actions { margin-left:0 } .settings-pane footer small { max-width:25% } }
+@container(max-width:400px) { .composer-bar .permission span { display:none } .composer-bar .chip { max-width:34% } .composer-bar .model { min-width:0 } }

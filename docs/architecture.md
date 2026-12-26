@@ -16,9 +16,13 @@
 
 ## 管理、工具和工作区
 
-- `GET /api/settings/:project` 返回工作台配置、修订摘要、未过滤的可用模型、技能元数据和 Pi MCP 名称。`POST` 只接收版本和完整工作台草案。`preferences.ts` 按允许的字段重建配置，在独占锁内比对版本，同目录创建权限 0600 的临时文件并原子替换。上限 192 KiB。损坏时禁止覆盖。若异常退出留下 `workbench.json.lock`，先确认全部工作台实例已退出，再备份并检查锁；程序不会自动破锁。
-- `management.ts` 只扫描 Pi 用户技能、用户 `.agents/skills` 和显式授权的项目技能目录。限制深度、访问数、单文件 256 KiB、总读取 8 MiB 与 512 条。跳过链接、异常或超限资源。用户优先、同名取首个。自建内容是纯文本，显式调用时从核验快照展开。关闭 `--resources` 不会自动注入用户技能或项目指令。
-- `POST /api/mcp/:project` 必须带 `confirm:true`、名称和已保存版本，不能传临时命令。`mcp.ts` 用 `@earendil-works/pi-mcp` 连接；stdio 只提供固定 PATH，HTTP 只用 127.0.0.1 高端口，禁重定向。MCP 连接独占，10 秒总时限，释放 HTTP 会话使用独立短时限。无状态协议在握手后拒绝，避免 `input_required` 自动重发。编码轮次通过 `wb_mcp` 枚举和调用，分别审批，执行前再比对配置；外部 schema 不编译成本机可执行工具。关闭服务会取消并等待探测和运行任务。
+- `GET /api/settings/:project` 返回工作台配置、修订摘要、未过滤的可用模型、技能元数据和 Pi MCP 名称。`POST` 只接收版本和完整工作台草案。`preferences.ts` 按允许的字段重建配置，在独占锁内比对版本，同目录创建权限 0600 的临时文件并原子替换。上限 192 KiB。损坏时禁止覆盖。`workbench-v2.json` 不存在才回读旧 `workbench.json`。首次迁移顺序获取新版、旧版写锁，在锁内重读。修订包含规范化内容和文件代次，阻止旧草案在 A→B→A 后提交。若异常退出留下 `.lock`，先确认全部工作台实例已退出，再备份并检查锁；程序不会自动破锁。
+- `management.ts` 只扫描 Pi 用户技能、用户 `.agents/skills` 和显式授权的项目技能目录。限制深度、访问数、单文件 256 KiB、总读取 8 MiB 与 512 条。跳过链接、异常或超限资源。重名只展示，不自动列出或按扫描顺序调用。隐藏只影响自动目录，禁用也阻止手动调用。自建和插件技能是纯文本，显式调用时从核验快照展开。关闭 `--resources` 不会自动注入用户技能或项目指令。
+- `POST /api/mcp/:project` 必须带 `confirm:true`、名称和已保存版本，不能传临时命令。`mcp.ts` 用 `@earendil-works/pi-mcp` 连接；stdio 使用固定 PATH 和显式映射，不继承父环境。HTTP 只用 HTTPS 或 127.0.0.1 高端口，禁重定向。MCP 连接独占，10 秒总时限，释放 HTTP 会话使用独立短时限。无状态协议在握手后拒绝，避免 `input_required` 自动重发。编码轮次通过 `wb_mcp` 枚举和调用，分别审批，执行前再比对配置；外部 schema 不编译成本机可执行工具。关闭服务会取消并等待探测和运行任务。
+- `signin.ts` 将登录绑定到项目、请求 ID、配置版本与本地认证代次。PKCE 回调最长等待五分钟，单个上游响应限时八秒、解压后最多 256 KiB。仅访问服务源与显式批准的 HTTPS 身份源。在发请求和写入凭据前复核权限；跨实例注销留下无令牌的新代次。OAuth 工具在审批前绑定身份，连接测试在握手前绑定身份。后续每次业务请求前复核，仅原会话 DELETE 可沿用旧身份清理。刷新恢复只保存当前标签页的非敏感 ID，找不到时由用户选择等待项。
+- `gateways.ts` 使用独立 SDK、内存凭据和保留命名空间。供应商身份包含协议、地址、变量名及模型规格。`POST /api/gateway/:project` 只接受持久目录中的模型，发送固定提示，不发历史和工具。固定 SDK 的两个 stream 入口注入独立 fetch，限制初始源、路径和 POST，禁止重定向及默认重试。实际请求前再次核对授权，包括已入队的引导和工具循环。关服中止并等待在途探测释放。升级 SDK 须重跑三适配器回归。
+- `environment.ts` 为模型 Bash、手工终端和工作台 Git 进程复制并过滤 `PW_MODEL_*`、`PW_MCP_*`。不改进程全局环境，不阻止已批准的程序以用户权限访问其他文件。
+- `interface.ts` 将主题、字体和语言应用到根元素，系统切换明暗时更新独立夜间配色。`/api/state` 只携带白名单界面偏好与近期提醒，不附加配置正文或授权链接。每实例最多保留 64 项；完成事件一分钟失效，审批结束即移除。`POST /api/alert` 只允许一次系统投递领取，不赋予审批权。Mac 只接收受信顶层页面的固定语言和类型；`submitted` 不表示系统一定展示。
 - `Dock.tsx` 按项目保存标签布局，只订阅当前侧聊或终端，不把隐藏面板当作停止。`navigation.ts` 按独立键维护主区和侧聊草稿。侧聊首次编辑绑定模型和思考档位，变化后需确认；切换标签期间的回执由常驻导航层核对。网页标签使用无脚本、无表单权限的沙盒，不代理站点，不赋予原生桥权限。
 
 ## 运行中输入和统计
@@ -67,7 +71,11 @@ ditto -xk "$out"/*.zip "$qa"
 node tests/desktop.mjs "$qa/Pi Workbench.app"
 ```
 
-预期出现以下四项结果：
+预期出现以下六项结果：
+
+- `desktop-resources-cold-restart-ok`：两个独立的包内 Node 进程共享临时 HOME。第一个只保存供应商、默认模型、档位、插件、工具和指令，第二个冷启动后验证真实模型请求、权限收缩与项目 MCP 枚举。
+
+- `desktop-settings-cold-restart-ok`：第一次通过 WebKit 修改界面设置并保存，第二次用相同隔离 HOME 冷启动，核对生效样式、快捷键、语言和完整偏好，文件未被改写，模型请求数不增加。
 
 - `desktop-management-dock-side-draft-ok`：离线 WebKit 通过设置更换默认模型、检查 MCP 和技能页面、打开右侧标签和侧聊，并在关闭标签后从草稿箱找回原文。
 
@@ -78,6 +86,8 @@ node tests/desktop.mjs "$qa/Pi Workbench.app"
 可另用 `"$out/Pi Workbench.app/Contents/MacOS/Workbench" --check-live` 只读核对本机配置，依次输出项目、会话、外部活跃、模型数量，不展开会话、不发送。以上自检都不展示窗口。不涵盖 Gatekeeper 公证、真实付费供应商或原生文件选择框的人工操作。
 
 `tests/management-fixture.ts` 和 `mcp-peer.mjs` 验证真实 SDK 的工具列表、引导顺序、独立侧聊、后续轮次无工具、双传输握手、撤权与子进程退出。`tests/controls.test.ts` 覆盖统计、回执、取消竞态、版本冲突、配置保护、无状态协议拒绝和 HTTP DELETE。
+
+`tests/settings.test.ts` 覆盖类型边界、键盘、提醒过期与并发冲突；`tests/settings-fixture.ts`、`tests/gateway-fixture.ts` 验证迁移、双实例认证、受控模型与工具访问。分项证据与限制见[设置验收矩阵](settings-acceptance.md)。
 
 ## 手工回归与视觉基准
 

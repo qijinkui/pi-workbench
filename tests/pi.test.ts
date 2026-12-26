@@ -9,6 +9,8 @@ import { expect, it } from 'vitest'
 it.each([
   ['fixture','pi-fixture-ok','恢复上下文，派生会话且不改写原文件'],
   ['management-fixture','management-steer-mcp-ok','模型与技能管理、MCP 双传输、Steer、Follow-up、侧聊隔离和进程回收'],
+  ['gateway-fixture','gateway-isolation-ok','三种网关的双端口传输、故障闭锁、存储恢复和撤权期间的引导'],
+  ['settings-fixture','settings-runtime-ok','设置迁移、专用供应商、插件、工具过滤、技能隐藏和 MCP 认证'],
   ['live-fixture','live-sync-ok','跨项目实时同步、撤权、切换、丢回执、故障恢复与来源隔离'],
   ['coding-fixture','red-approval-green-ok','停止、拒绝和批准后真实修改两个文件，运行测试并验证 Git 差异'],
 ])('Pi SDK %s · %s · %s', async (fixture, marker) => {

@@ -15,7 +15,8 @@ export interface Turn {
 }
 export interface Driver {
   demo: boolean; coding: boolean; projects: Project[]; models: Model[]; history: Summary[]
-  sync?: SyncInfo; defaultModel?: string; management?:ReturnType<typeof management>
+  sync?: SyncInfo; defaultModel?: string; ui?: Snapshot['ui']
+  management?:Pick<ReturnType<typeof management>,'read'|'save'|'probe'> & Partial<ReturnType<typeof management>>
   refresh?(force:boolean,signal:AbortSignal):Promise<boolean>
   verify?(id:string,revision:string):void
   load(id: string): Message[]
@@ -49,6 +50,26 @@ export class Workbench {
   private readonly receipts = new Map<string, {id: string; digest: string}>()
   private readonly forks=new Map<string,{id:string;revision:string}>()
   private readonly lifetime=new AbortController()
+  private readonly alerts:NonNullable<Snapshot['alerts']>=[]
+  private sequence=0
+  private readonly claimed=new Set<number>()
+  /** 同一进程多个页面只投递一次系统提醒。原审批结束即删除对应事件，离线重连不能再领取旧提醒。 */
+  claimAlert(seq:number) {
+    const event=this.alerts.find(e=>e.seq===seq),ui=this.driver.ui
+    if(!event||event.expires<=Date.now()||this.closing||!ui?.systemAlerts||ui[event.kind]==='never'||this.claimed.has(seq))return false
+    this.claimed.add(seq)
+    return true
+  }
+  private dropAlert(index:number){
+    if(index>=0)this.claimed.delete(this.alerts.splice(index,1)[0].seq)
+  }
+  /** 不能通过轮询 phase 推断瞬时任务。保留最近 64 次本进程事件，首次打开页面以当前水位为准，不补发历史。 */
+  private notify(thread:Summary,kind:'completion'|'attention') {
+    if(this.closing)return
+    // 长时间离线后不把旧完成事件当作新结果；审批提醒另受真实审批生命周期约束。
+    this.alerts.push({thread:thread.id,kind,seq:++this.sequence,expires:Date.now()+(kind==='attention'?120000:60000),...(thread.phase==='failed'&&{failed:true})})
+    if(this.alerts.length>64)this.dropAlert(0)
+  }
   private refreshing?: Promise<void>
   private closing = false
   constructor(readonly driver: Driver, private readonly changed: () => void) {
@@ -127,7 +148,7 @@ export class Workbench {
   snapshot(id?: string): Snapshot {
     const { projects, models, demo, coding, sync, defaultModel } = this.driver
     // 远端删除时仍返回最新目录，前端保留未发送草稿，但不向已消失的会话继续提交。
-    return { instance:this.instance, projects, models, demo, coding, sync, defaultModel,
+    return { instance:this.instance, projects, models, demo, coding, sync, defaultModel,ui:this.driver.ui,alerts:this.alerts.filter(e=>e.expires>Date.now()),
       threads:[...this.threads.values()].sort((a,b)=>b.updated-a.updated), selected:id && this.threads.has(id) ? this.thread(id) : undefined }
   }
 
@@ -254,7 +275,12 @@ export class Workbench {
     const messages = this.transcripts.get(id)!
     let meter=new ProcessMeter(messages.length+1,thread.started)
     let freshAssistant=false
-    const gate = new ApprovalGate(waiting => { thread.waiting = waiting; this.changed() })
+    const gate = new ApprovalGate(waiting => {
+      thread.waiting=waiting
+      if(waiting)this.notify(thread,'attention')
+      else this.dropAlert(this.alerts.findIndex(e=>e.thread===id&&e.kind==='attention'))
+      this.changed()
+    })
     const append: Turn['append'] = (role, text) => {
       if (!text || signal.aborted || thread.runId !== runId) return
       const last = messages.at(-1)
@@ -293,6 +319,7 @@ export class Workbench {
       thread.updated = Date.now()
       this.jobs.delete(id)
       delete thread.runId
+      if(thread.phase!=='stopped')this.notify(thread,'completion')
       if (queue.length && !this.closing && thread.phase==='done') this.launch(id,queue.shift()!,queue)
       else for (const queued of queue) messages.push({role:'notice',text:`未执行的追加消息：${queued.text}`})
       this.changed()
@@ -325,6 +352,6 @@ export class Workbench {
     this.lifetime.abort()
     for (const [id,job] of this.jobs) this.stop(id,job.runId)
     // 测试进程也可能持有 stdio 子进程或 HTTP 会话；取消信号发出后仍须等待各自的 finally。
-    await Promise.all([this.refreshing?.catch(()=>{}),Promise.allSettled(this.probing.values()),...[...this.jobs.values()].map(job=>job.done)])
+    await Promise.all([this.driver.management?.close?.(),this.refreshing?.catch(()=>{}),Promise.allSettled(this.probing.values()),...[...this.jobs.values()].map(job=>job.done)])
   }
 }

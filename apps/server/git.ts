@@ -3,12 +3,14 @@ import { promisify } from 'node:util'
 import { devNull } from 'node:os'
 import { stat } from 'node:fs/promises'
 import type { Review } from '../../packages/protocol'
+import { commandEnvironment } from './environment'
 
 /** 只接受服务端确定的工作区，禁用外部 Diff/文本转换；超时和超大输出显式失败，不显示残缺的审查结果。 */
 const git = async (cwd: string, ...args: string[]) => {
   const {stdout} = await promisify(execFile)('git', [
     '--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'color.ui=false', ...args,
-  ], { cwd, timeout:5000, maxBuffer:2*1024*1024, encoding:'buffer' })
+  // 仅读取分支、状态或差异也可能让 Git 调用仓库配置的子程序，不能把专用变量传入进程树。
+  ], { cwd, env:commandEnvironment(process.env), timeout:5000, maxBuffer:2*1024*1024, encoding:'buffer' })
   // 严格解码，不把非法文件名字节映射到名称碰巧含替代字符的其他工作树。
   return decodeGit(stdout)
 }

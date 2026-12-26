@@ -86,11 +86,11 @@ it('关服要等待连接测试完成清理，不仅是发送 abort',async()=>{
   gate.resolve();await Promise.all([closing,test]);expect(closed).toBe(true)
 })
 
-it('损坏、链接或锁冲突不能改写设置；拒绝非本机 HTTP、带认证的地址和未知档位',async()=>{
+it('损坏、链接或锁冲突不能改写设置；拒绝远程明文 HTTP、内嵌认证和未知档位',async()=>{
   const root=await mkdtemp(join(tmpdir(),'pw-config-'))
   try {
     const path=join(root,'workbench.json'),store=new PreferenceStore(path),{revision,config}=store.read()
-    for(const target of ['https://example.org/','http://127.0.0.1:80/mcp','http://user@127.0.0.1:1234/mcp','http://127.0.0.1:1234/mcp?key=bad']) {
+    for(const target of ['http://example.org/','https://a@example.org/','http://127.0.0.1:80/mcp','http://user@127.0.0.1:1234/mcp','http://127.0.0.1:1234/mcp?key=bad']) {
       expect(()=>store.save(revision,{...config,servers:[{target,transport:'http',enabled:true,name:'test',args:[]}]},[],[])).toThrow('本机')
     }
     expect(()=>store.save(revision,{...config,depths:{unknown:'max'}},[],[])).toThrow('不可用')

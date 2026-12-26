@@ -10,6 +10,8 @@ import { Terminal } from './Terminal'
 import type { Location, useNavigation } from './navigation'
 import type { Position } from './Conversation'
 import { Usage } from './Usage'
+import {useText} from './locale'
+import {sends} from './interface'
 
 const Conversation=lazy(async()=>({default:(await import('./Conversation')).Conversation}))
 const tools={activity:['活动',Activity],usage:['用量',ChartNoAxesColumn],review:['变更',FileDiff],files:['文件',FileIcon],search:['查找文件',Search],terminal:['终端',SquareTerminal],web:['浏览器',Globe],side:['侧聊',MessageCirclePlus]} as const
@@ -54,14 +56,15 @@ function Companion({data,id,project,open,terminal,companion}:{data:Snapshot;id:s
   const [problem,warn]=useState('')
   const positions=useRef(new Map<string,Position>()).current
   useEffect(()=>{
-    if (draft?.attempted) void side?.submit(true).catch(()=>warn('无法核对侧聊回执，草稿已保留。'))
+    if (draft?.attempted) void side?.submit(true).catch(()=>warn(text('无法核对侧聊回执，草稿已保留。','Side chat receipt unavailable. Draft kept.')))
   },[id,draft?.requestId,draft?.attempted])
+  const {ui,text}=useText()
   if (!t || t.id!==id || t.project!==project || Boolean(t.terminal)!==terminal) return <p className="empty">{error||'正在读取任务…'}</p>
   const model=snapshot.models.find(m=>m.id===t.model)
   const allowed=model && t.level && (!model.levels||model.levels.includes(t.level))
   async function stop() {
     if (!t?.runId) return
-    try {await api(`stop/${encodeURIComponent(id)}/${t.runId}`,{});refresh()} catch {warn('停止未确认，请检查该任务。')}
+    try {await api(`stop/${encodeURIComponent(id)}/${t.runId}`,{});refresh()} catch {warn(text('停止未确认，请检查该任务。','Stop unconfirmed. Check the task.'))}
   }
   // 续聊只提交明确选择的这个线程，不使用主输入框的模型或权限。丢包时保留原键，重试仍由后端去重。
   async function send() {
@@ -70,17 +73,17 @@ function Companion({data,id,project,open,terminal,companion}:{data:Snapshot;id:s
     try {await side?.submit()} catch(e) {warn((e as Error).message)} finally {refresh()}
   }
   return <div className="companion stage">
-    <header><strong className="ellipsis">{t.title}</strong><span className="spacer"/><button className="chip" onClick={()=>open({project,id})}>在主区打开<ExternalLink size={13}/></button></header>
+    <header><strong className="ellipsis">{t.title}</strong><span className="spacer"/><button className="chip" onClick={()=>open({project,id})}>{text('在主区打开','Open in main pane')}<ExternalLink size={13}/></button></header>
     {(problem||error) && <div className="notice">{problem||error}</div>}
     {terminal?<Terminal thread={t} refresh={refresh} stop={stop}/>:<>
-      <small className="side-hint">{t.access==='coding'?'当前轮逐次审批 · 侧聊发送仅对话':'独立会话 · 仅对话'} · {allowed?`${t.model} · ${t.level}`:'请在主区重新选择模型'}</small>
-      {t.waiting && <div className="banner">有操作待审批，请在主区打开此会话处理。</div>}
+      <small className="side-hint">{t.access==='coding'?text('当前轮逐次审批 · 侧聊发送仅对话','Current turn asks each time · side messages are chat only'):text('独立会话 · 仅对话','Separate chat · no tools')} · {allowed?`${t.model} · ${t.level}`:text('请在主区重新选择模型','Choose a model in the main pane')}</small>
+      {t.waiting && <div className="banner">{text('有操作待审批，请在主区打开此会话处理。','Open this chat in the main pane to review a pending action.')}</div>}
       <Suspense fallback={<div className="startup">加载中…</div>}><Conversation thread={t} positions={positions}/></Suspense>
-      {draft && side?.changed && <div className="banner stale">原草稿：{draft.choice.model} · {draft.choice.level}
-        <button disabled={!allowed||writing} onClick={()=>side.update(draft.text,true)}>确认使用当前模型和档位</button></div>}
-      <div className="side-compose"><textarea rows={1} aria-label="侧聊消息" placeholder="继续侧聊" readOnly={writing} maxLength={60000} value={draft?.text??''}
+      {draft && side?.changed && <div className="banner stale">{text('原草稿：','Draft: ')}{draft.choice.model} · {draft.choice.level}
+        <button disabled={!allowed||writing} onClick={()=>side.update(draft.text,true)}>{text('确认使用当前模型和档位','Use current model and reasoning')}</button></div>}
+      <div className="side-compose"><textarea rows={1} aria-label={text('侧聊消息','Side message')} spellCheck={ui.spellcheck} dir="auto" placeholder={text('继续侧聊','Continue side chat')} readOnly={writing} maxLength={60000} value={draft?.text??''}
         onChange={e=>side?.update(e.target.value)} onKeyDown={e=>{
-          if (e.key==='Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode!==229) {e.preventDefault();if(!e.repeat)void send()}
+          if (sends(e,draft?.text??'',ui.sendKey)) {e.preventDefault();if(!e.repeat)void send()}
         }}/>
         {busy(t.phase)?<button className="send" aria-label="停止侧聊" disabled={t.phase==='stopping'} onClick={stop}><Square size={12}/></button>:
           <button className="send" aria-label="发送侧聊" disabled={!allowed||writing||side?.changed||!draft?.text.trim()} onClick={send}><ArrowUp size={16}/></button>}</div>
@@ -107,6 +110,8 @@ function BrowserPane() {
 
 /** 右侧工作区在自动发现模式也可用。受信项目以外只显示授权说明，不提前请求文件、Git 或终端。 */
 export function Dock({layout,project,data,current,open,insert,pending,pick,companion}:Props) {
+  const {t:label,text:tr}=useText()
+  const title=(kind:Pane)=>kind==='search'?tr('查找文件','Find file'):label(kind==='review'?'changes':kind)
   const [width,resize]=usePreference('dock-width',460)
   const tab=layout.tabs.find(t=>t.id===layout.active)
   const active=useRef<HTMLButtonElement>(null)
@@ -121,17 +126,17 @@ export function Dock({layout,project,data,current,open,insert,pending,pick,compa
   const usage=current?.messages.flatMap(m=>m.metrics?[m.metrics]:[])??[]
   return <aside className="dock" style={{width}} aria-label="右侧工作区">
     <div className="grip" role="separator" aria-label="调整右侧工作区" aria-orientation="vertical" onPointerDown={e=>e.currentTarget.setPointerCapture(e.pointerId)}
-      onPointerMove={e=>{if (e.currentTarget.hasPointerCapture(e.pointerId)) resize(Math.min(900,Math.max(330,window.innerWidth-e.clientX)))}}/>
+      onPointerMove={e=>{if (e.currentTarget.hasPointerCapture(e.pointerId)) resize(Math.min(900,Math.max(330,document.dir==='rtl'?e.clientX:window.innerWidth-e.clientX)))}}/>
     <header className="dock-head"><div className="tabs">{layout.tabs.map(t=>{
-      const [name,Icon]=tools[t.kind],selected=t.id===tab.id
+      const name=title(t.kind),Icon=tools[t.kind][1],selected=t.id===tab.id
       return <div key={t.id} className={selected?'tab selected':'tab'}><button ref={selected?active:undefined} aria-pressed={selected} onClick={()=>layout.open(t.kind,t.thread)}><Icon size={14}/>{name}</button>
         <button className="icon" aria-label={`关闭${name}标签`} onClick={()=>layout.close(t.id)}><X size={12}/></button></div>
     })}</div>
     <Popup label="新建标签页" trigger={<Plus size={17}/>} align="end">{(Object.keys(tools) as Pane[]).filter(k=>k!=='side').map(k=>{
-      const [name,Icon]=tools[k];return <Choice key={k} onPick={()=>layout.open(k)}><Icon size={15}/>{name}</Choice>
+      const name=title(k),Icon=tools[k][1];return <Choice key={k} onPick={()=>layout.open(k)}><Icon size={15}/>{name}</Choice>
     })}</Popup><button className="icon" aria-label="收起右侧工作区" onClick={layout.hide}><PanelRightClose size={16}/></button></header>
     <div className="dock-content" key={tab.id}>
-      {locked?<div className="dock-body"><h2>{tools[kind][0]}</h2><p>请先打开可信项目{kind==='terminal'?'并启用本地终端':''}。历史记录不会授予目录访问权限。</p>
+      {locked?<div className="dock-body"><h2>{title(kind)}</h2><p>{tr(`请先打开可信项目${kind==='terminal'?'并启用本地终端':''}。历史记录不会授予目录访问权限。`,`Open a trusted project${kind==='terminal'?' and enable the terminal':''}. History does not grant directory access.`)}</p>
         {pick?<button className="secondary" onClick={pick}>打开项目</button>:<code>corepack pnpm start --workspace /path/to/project{kind==='terminal'?' --terminal':''}</code>}</div>:
         kind==='files'||kind==='search'?<Files project={project} close={close} pending={pending} insert={insert} focusSearch={kind==='search'}/>:
         kind==='review'?<Review project={project} close={close} demo={data.demo}/>:
@@ -141,7 +146,7 @@ export function Dock({layout,project,data,current,open,insert,pending,pick,compa
           {!usage.length && <small>还没有已记录的轮次数据。</small>}
           {usage.slice().reverse().map((m,i)=><div className="usage-row" key={i}><strong>{i?`之前第 ${i} 轮`:'最近一轮'}</strong><Usage data={m}/></div>)}</div>:
         <div className="dock-body"><h2>工作区活动</h2><p>{project.name} · {project.discovered?'同步历史，仅对话':data.demo?'离线演示':'可信项目'} · {list.length} 个会话</p>
-          <div className="quick-tools">{(['review','files','terminal','web','usage'] as const).map(k=>{const [name,Icon]=tools[k];return <button className="secondary" key={k} onClick={()=>layout.open(k)}><Icon size={14}/>{name}</button>})}</div>
+          <div className="quick-tools">{(['review','files','terminal','web','usage'] as const).map(k=>{const name=title(k),Icon=tools[k][1];return <button className="secondary" key={k} onClick={()=>layout.open(k)}><Icon size={14}/>{name}</button>})}</div>
           <h3>进行中 · {running.length}</h3>{!running.length && <small>{data.sync?.bridge!=='connected'?'没有工作台任务，外部状态未知。':'当前没有运行中的任务。'}</small>}
           {running.map(t=><button key={t.id} className="row" onClick={()=>open(t)}><Activity size={14}/><span className="ellipsis">{t.title}</span><small>{t.external?'外部 · 只读':t.waiting?'待审批':'运行中'}</small></button>)}
           <h3>最近会话</h3>{list.slice(0,30).map(t=><button className="row" key={t.id} onClick={()=>open(t)}><span className="ellipsis">{t.title}</span></button>)}</div>}

@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { constants } from 'node:fs'
 import { lstat, open, realpath, type FileHandle } from 'node:fs/promises'
 import { decodeGit } from './git'
+import { commandEnvironment } from './environment'
 import { join, relative, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { UserError } from './workbench'
@@ -9,7 +10,7 @@ import { UserError } from './workbench'
 /** 目录入口仅来自已选工作区的 Git 索引。未跟踪文件和常见密钥文件不做预览，也不默认注入模型。 */
 export async function trackedFiles(root: string) {
   const { stdout } = await promisify(execFile)('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', 'ls-files', '-z', '--cached', '--', '.'],
-    { cwd:root, timeout:5000, maxBuffer:8*1024*1024, encoding:'buffer' })
+    { cwd:root, env:commandEnvironment(process.env), timeout:5000, maxBuffer:8*1024*1024, encoding:'buffer' })
   return decodeGit(stdout).split('\0').filter(path => path && !path.split('/').some(name =>
     name.startsWith('.') || /^(auth\.json|credentials.*|id_rsa|id_ed25519|.*\.(pem|key|p12|pfx))$/i.test(name)))
 }

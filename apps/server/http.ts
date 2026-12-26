@@ -38,11 +38,15 @@ export async function server(driver: Driver, serveUI = true, desktopTicket?: str
     return reply.code(500).send({ error: '本地服务请求失败，请检查工作区与 Pi 配置' })
   })
   // 先于 websocket 插件的 preClose 注册，避免未响应关闭帧的客户端拖住桌面进程退出。
+  let closing=false
+  const probes=new Map<AbortController,Promise<unknown>>()
   app.addHook('preClose',async()=>{
+    closing=true
     clearInterval(poll)
+    for(const controller of probes.keys())controller.abort()
     for (const client of app.websocketServer.clients) client.terminate()
     // 手动刷新本身是一个未结束的 HTTP 请求，若等 onClose 才取消，关服会反过来等待扫描完成。
-    await bench.close()
+    await Promise.all([bench.close(),Promise.allSettled(probes.values())])
   })
   await app.register(websocket, { options: { maxPayload: 1024 } })
   let timer: NodeJS.Timeout | undefined
@@ -65,6 +69,8 @@ export async function server(driver: Driver, serveUI = true, desktopTicket?: str
   })
   app.get('/events', { websocket: true }, socket => { socket.on('error', () => socket.terminate()) })
   app.get<{Querystring: { thread?: string }}>('/api/state', req => bench.snapshot(req.query.thread))
+  // 领取仅影响系统通知投递，不改变审批状态，也不能凭事件编号操作任务。
+  app.post<{Body:{seq:number}}>('/api/alert',req=>({claimed:bench.claimAlert(req.body?.seq)}))
   // 管理接口只针对当前实例和已登记项目。连接测试要求显式二次确认，绑定持久配置版本，禁止临时传入命令。
   function settings(project:string) {
     if (!driver.management || !driver.projects.some(p=>p.id===project)) throw new UserError('管理功能不可用',404)
@@ -81,6 +87,29 @@ export async function server(driver: Driver, serveUI = true, desktopTicket?: str
   app.post<Scope & {Body:{revision:string;name:string;confirm:boolean}}>('/api/mcp/:project',async req=>{
     if (req.body?.confirm!==true) throw new UserError('需要确认测试目标',403)
     return bench.testServer(req.params.project,req.body.revision,req.body.name)
+  })
+  app.get<{Params:{project:string;name:string}}>('/api/skill/:project/:name',req=>{
+    const {project,name}=req.params,detail=settings(project).detail
+    if(!detail)throw new UserError('当前模式不能预览磁盘技能',403)
+    return detail(project,name)
+  })
+  // 登录和模型探测均以已保存的版本为准，禁止客户端请求中提供临时目标地址或任意测试正文。
+  type Action=Scope & {Body:{revision:string;name:string;action:string;confirm:boolean;model:string;id?:string}}
+  app.post<Action>('/api/oauth/:project',async req=>{
+    const {project}=req.params,oauth=settings(project).oauth
+    if(!oauth||!driver.coding||driver.demo||req.body?.confirm!==true)throw new UserError('请先确认授权服务',403)
+    return oauth(project,req.body.revision,req.body.name,req.body.action,req.body.id)
+  })
+  app.post<Action>('/api/gateway/:project',async(req,reply)=>{
+    const check=settings(req.params.project).check
+    if(!check||driver.demo||req.body?.confirm!==true)throw new UserError('需确认模型测试及可能的费用',403)
+    if(closing||probes.size)throw new UserError('请等待上一次模型测试完成',409)
+    // 探测也持有 SDK 运行时；客户端断开立即取消，关服必须等待 dispose 完成。
+    const probe=new AbortController(),abort=()=>probe.abort()
+    reply.raw.once('close',abort)
+    const done=check(req.body.revision,req.body.name,req.body.model,probe.signal)
+    probes.set(probe,done)
+    try{return await done}finally{reply.raw.off('close',abort);probes.delete(probe)}
   })
   // 刷新只重新读取本机状态，不能由请求提供路径、Pi Web 主机或端口。
   app.post('/api/refresh',async (_req,reply)=>{await bench.refresh(true);return reply.code(204).send()})

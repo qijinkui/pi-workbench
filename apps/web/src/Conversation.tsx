@@ -5,17 +5,20 @@ import remarkGfm from 'remark-gfm'
 import { busy, type Page, type Thread, type Message } from '../../../packages/protocol'
 import { api } from './state'
 import { Usage, summary } from './Usage'
+import {useText} from './locale'
 
 /** 只渲染普通 Markdown。禁止 HTML 和自动远程图片加载，链接仅允许显式访问 HTTP(S)。 */
 const Answer = memo(function Answer({ text }: { text: string }) {
+  const {text:tr}=useText()
   return <div className="answer"><Markdown skipHtml remarkPlugins={[remarkGfm]} components={{
-    img: ({ alt }) => <span>{alt || '图片'}</span>,
+    img: ({ alt }) => <span>{alt || tr('图片','Image')}</span>,
     a: ({ href, children }) => href && /^https?:\/\//i.test(href) ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <span>{children}</span>,
   }}>{text}</Markdown></div>
 })
 
 /** 按首次调用聚合连续工具，保留回答与调用的实际顺序。 */
 function Rows({messages}:{messages:Message[]}) {
+  const {text:tr}=useText()
   const items: { role: string; lines: string[] }[] = []
   for (const { role, text } of messages) {
     const previous = items.at(-1)
@@ -24,7 +27,7 @@ function Rows({messages}:{messages:Message[]}) {
   }
   return <>{items.map(({role,lines},i)=>{
     if (role==='user') return <div className="question" key={i}>{lines[0]}</div>
-    if (role==='tool') return <details className="tools" key={i}><summary><Wrench size={14}/>工具调用 · {lines.length}<ChevronRight size={13}/></summary>{lines.map((line,k)=><div key={k}>{line}</div>)}</details>
+    if (role==='tool') return <details className="tools" key={i}><summary><Wrench size={14}/>{tr('工具调用','Tool calls')} · {lines.length}<ChevronRight size={13}/></summary>{lines.map((line,k)=><div key={k}>{line}</div>)}</details>
     if (role==='notice') return <p className="notice" key={i}>{lines[0]}</p>
     return <Answer text={lines[0]} key={i}/>
   })}</>
@@ -32,6 +35,7 @@ function Rows({messages}:{messages:Message[]}) {
 
 /** 先依照服务端原始行跨度分段，再聚合工具。跨页时只收起当前页的过程，不吞掉错误、待取回输入或最终回答。 */
 function Timeline({page,live}:{page:Page;live:boolean}) {
+  const {ui,text}=useText()
   let start=0
   const rows=[]
   const messages=page.messages
@@ -42,8 +46,8 @@ function Timeline({page,live}:{page:Page;live:boolean}) {
     const process=messages.slice(from,end)
     const alerts=process.filter(line=>line.role==='notice')
     rows.push(<Rows key={`leading:${page.offset+i}`} messages={messages.slice(start,from)}/>,
-      <details className="process" key={`meter:${page.offset+i}`}><summary><ChevronRight size={14}/>{summary(m)}</summary>
-        <Usage data={m}/>{end-m.span<0 && <small>前面的过程见上一页</small>}
+      <details className="process" open={ui.expanded} key={`meter:${page.offset+i}`}><summary><ChevronRight size={14}/>{summary(m,text('查看用量','View usage'))}</summary>
+        <Usage data={m}/>{end-m.span<0 && <small>{text('前面的过程见上一页','Earlier steps on the previous page')}</small>}
         <Rows messages={process.filter(line=>line.role!=='notice')}/></details>,
       <Rows key={`end:${page.offset+i}`} messages={[...alerts,...(m.answer?[message]:[])]}/>)
     start=i+1
@@ -59,6 +63,7 @@ export interface Position { before?:number; from?:number; top:number; revision?:
  * 记为底部的会话回来后定位最新消息，不打断正在翻阅历史的会话。
  */
 export function Conversation({ thread, positions }: { thread: Thread; positions: Map<string, Position> }) {
+  const {text}=useText()
   const viewport = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
   const [away, setAway] = useState(false)
@@ -85,7 +90,7 @@ export function Conversation({ thread, positions }: { thread: Thread; positions:
         cursor.current=forward ? {from:next.offset,top} : {before:next.offset+next.messages.length,top}
         setPage(next)
       }
-    } catch { if(!c.signal.aborted)fail('读取历史失败，请重试') }
+    } catch { if(!c.signal.aborted)fail(text('读取历史失败，请重试','Could not read history. Try again.')) }
   }
   // 外部文件可能切换分支或被压缩；旧页的绝对游标不能用于新版本。正常底部跟随无需重挂载。
   useLayoutEffect(()=>{
@@ -123,18 +128,18 @@ export function Conversation({ thread, positions }: { thread: Thread; positions:
     }}>
       <article className="column">
         {(visible.offset>0 || page) && <div className="pagination">
-          <button disabled={!visible.offset} onClick={()=>read(visible.offset)}>上一页</button>
+          <button disabled={!visible.offset} onClick={()=>read(visible.offset)}>{text('上一页','Previous')}</button>
           <small>{visible.offset+1} – {visible.offset+visible.messages.length}</small>
-          {page && <><button disabled={end>=thread.offset+thread.messages.length} onClick={()=>read(end===thread.offset ? undefined : end,true)}>下一页</button>
-            <button onClick={()=>read()}>最新</button></>}
+          {page && <><button disabled={end>=thread.offset+thread.messages.length} onClick={()=>read(end===thread.offset ? undefined : end,true)}>{text('下一页','Next')}</button>
+            <button onClick={()=>read()}>{text('最新','Latest')}</button></>}
           {error && <small>{error}</small>}
         </div>}
         <Timeline page={visible} live={!page && !!thread.external}/>
-        {!page && thread.external && <div className="activity"><LoaderCircle size={15} className="spin"/>{thread.external==='waiting'?'Pi Web 等待输入':thread.external==='subagents'?'Pi Web 子代理运行中':'Pi Web 运行中'} · 跟随已保存消息，操作请回原窗口</div>}
-        {!page && !thread.waiting && busy(thread.phase) && <div className="activity"><LoaderCircle className="spin" size={15}/>{thread.phase === 'stopping' ? '正在停止…' : '正在处理…'}</div>}
-        {!page && thread.phase === 'stopped' && <div className="activity">已停止</div>}
+        {!page && thread.external && <div className="activity"><LoaderCircle size={15} className="spin"/>Pi Web · {thread.external==='waiting'?text('等待输入','Waiting for input'):thread.external==='subagents'?text('子代理运行中','Subagents active'):text('运行中','Active')} · {text('跟随已保存消息，操作请回原窗口','Saved messages only. Use the original window for controls.')}</div>}
+        {!page && !thread.waiting && busy(thread.phase) && <div className="activity"><LoaderCircle className="spin" size={15}/>{thread.phase === 'stopping' ? text('正在停止…','Stopping…') : text('正在处理…','Working…')}</div>}
+        {!page && thread.phase === 'stopped' && <div className="activity">{text('已停止','Stopped')}</div>}
       </article>
     </div>
-    {(away || page) && <button className="jump" aria-label="跳至最新消息" onClick={() => { void read(); const el = viewport.current!; el.scrollTop = el.scrollHeight }}><ArrowDown size={16}/></button>}
+    {(away || page) && <button className="jump" aria-label={text('跳至最新消息','Jump to latest')} onClick={() => { void read(); const el = viewport.current!; el.scrollTop = el.scrollHeight }}><ArrowDown size={16}/></button>}
   </div>
 }

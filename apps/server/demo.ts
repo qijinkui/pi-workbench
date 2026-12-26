@@ -36,7 +36,7 @@ export function demoDriver(): Driver {
     async refresh(force){
       if (!force) return false
       const {config}=store.read()
-      this.models=enabledModels(catalog,config);this.defaultModel=config.defaultModel
+      this.models=enabledModels(catalog,config);this.defaultModel=config.defaultModel;this.ui=config.ui
       return true
     },
     async files(id) { return Object.keys(files[id]) },
@@ -56,7 +56,7 @@ export function demoDriver(): Driver {
     async run({ signal, append, input, approve, onSteer, steered, measure }) {
       let pending=false
       onSteer?.(async()=>{pending=true})
-      if (input.access==='coding') {
+      if (input.access==='coding'&&!store.read().config.disabledTools?.includes('read')) {
         const ok = await approve?.('演示 · read',JSON.stringify({path:'README.md'},null,2),signal)
         append('tool',ok ? '演示已允许 · README.md' : '演示已拒绝 · README.md')
       }

@@ -26,7 +26,7 @@ await writeFile(join(root,'.pi/skills/check-order/SKILL.md'),'---\nname: check-o
 await writeFile(join(root,'AGENTS.md'),'Always use integer cents. Fixture marker: local-order-rules.')
 await writeFile(join(root,'price.mjs'),'export const cents = n => Math.floor(n * 100)\n')
 await writeFile(join(root,'order.mjs'),"import { cents } from './price.mjs'\nexport const total = items => items.reduce((sum,n)=>sum+cents(n), 1)\n")
-await writeFile(join(root,'order.test.mjs'),"import { total } from './order.mjs'\nimport assert from 'node:assert/strict'\nassert.equal(total([1.259,2.256]),352)\nassert.equal(total([]),0)\nconsole.log('order-ok')\n")
+await writeFile(join(root,'order.test.mjs'),"import { total } from './order.mjs'\nimport assert from 'node:assert/strict'\nassert.equal(total([1.259,2.256]),352)\nassert.equal(total([]),0)\nassert(!Object.keys(process.env).some(k=>/^PW_(MODEL|MCP)_/.test(k)))\nconsole.log('order-ok')\n")
 const git=(...args:string[])=>execFileSync('git',args,{cwd:root,encoding:'utf8',env:{...process.env,GIT_CONFIG_NOSYSTEM:'1'}})
 git('init','-q','-b','main'); git('add','.')
 git('-c','user.name=Fixture','-c','user.email=fixture@example.org','commit','-qm','base')
@@ -98,6 +98,9 @@ try {
       bench.decide(denied,edit.runId!,edit.approval!.id,false)
       assert((await wait(denied)).messages.some(m=>m.text.includes('未获批准')))
       assert.equal(git('status','--porcelain'),'')
+      // 用随机哨兵验证真实模型 Bash 和下方手动终端的环境。测试脚本只断言字段缺失，绝不打印值。
+      const modelKey=randomUUID(),mcpKey=randomUUID()
+      process.env.PW_MODEL_MARKER=modelKey;process.env.PW_MCP_MARKER=mcpKey
       const id=bench.start(request)
       for (const expected of steps) {
         const {runId,approval,messages}=await wait(id)
@@ -108,9 +111,23 @@ try {
       const result=await wait(id)
       assert.equal(result.phase,'done',JSON.stringify(result.messages))
       assert(verified && context,'需要在模型请求中看到真实的命令结果与项目指令')
-      assert.equal(test().status,0)
+      assert.equal(process.env.PW_MODEL_MARKER,modelKey);assert.equal(process.env.PW_MCP_MARKER,mcpKey)
       assert.deepEqual(git('diff','--name-only').trim().split('\n'),['order.mjs','price.mjs'])
-      assert((await driver.review(project.id)).diff.includes('Math.round'))
+      // 仅在隔离进程中临时将探针置于 PATH 首位；它不输出任何值，检查后按原 PATH 调用真实 Git。
+      const bin=join(home,'bin'),original=process.env.PATH!
+      await mkdir(bin)
+      await writeFile(join(bin,'git'),`#!/bin/sh
+if [ -n "$PW_MODEL_MARKER" ] || [ -n "$PW_MCP_MARKER" ]; then exit 71; fi
+PATH="$ORIGINAL_FIXTURE_PATH"; export PATH
+printf 'checked\\n' >> "$HOME/git-probes"
+exec git "$@"
+`,{mode:0o700})
+      process.env.ORIGINAL_FIXTURE_PATH=original;process.env.PATH=bin+':'+original
+      try {
+        assert((await driver.review(project.id)).diff.includes('Math.round'))
+        assert((await driver.files(project.id)).includes('price.mjs'))
+        assert.equal((await readFile(join(home,'git-probes'),'utf8')).trim().split('\n').length,5)
+      }finally{process.env.PATH=original;delete process.env.ORIGINAL_FIXTURE_PATH}
       assert((await readFile(join(root,'order.mjs'),'utf8')).includes('cents(n), 0)'))
       // 终端与聊天共享项目写锁和审批，但不经过模型。所有命令仅作用于本夹具。
       const before=count
@@ -139,6 +156,8 @@ try {
       assert(command.messages.some(m=>m.role==='output' && m.text.includes('order-ok')))
       assert.equal(command.messages.at(-1)?.text,'退出码 0')
       assert.equal(count,before,'终端不应向模型发请求')
+      delete process.env.PW_MODEL_MARKER;delete process.env.PW_MCP_MARKER
+      assert.equal(test().status,0)
       console.log('red-approval-green-ok')
     } finally { await bench.close() }
   }

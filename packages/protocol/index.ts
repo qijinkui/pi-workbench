@@ -20,15 +20,46 @@ export interface Metrics {
   input:number; output:number; cacheRead:number; cacheWrite:number; span:number; answer:boolean
 }
 export interface Message { role: 'user' | 'assistant' | 'tool' | 'notice' | 'output' | 'status'; text: string; metrics?:Metrics }
-export interface ServerSpec { name:string; enabled:boolean; transport:'stdio'|'http'; target:string; args:string[] }
+/** 只允许明确列出的变量名引用，不把当前进程环境、OAuth 令牌或供应商密钥返回到设置页。 */
+export interface ServerSpec {
+  name:string; enabled:boolean; transport:'stdio'|'http'; target:string; args:string[]
+  cwd?:string; variables?:Record<string,string>; headers?:Record<string,string>; bearerEnv?:string
+  oauth?:'auto'|'dcr'|'cimd'; metadataBase?:string; issuerOrigin?:string; project?:string
+}
+export type SkillText=SkillInfo & {body:string}
+/** 仅声明式资源，不注册或动态执行第三方 JS；包级开关和单个资源的开关同时生效。 */
+export interface ResourcePack { name:string; version:string; enabled:boolean; skills:SkillText[]; servers:ServerSpec[] }
+export interface Gateway {
+  name:string; baseUrl:string; api:'openai-completions'|'openai-responses'|'anthropic-messages'; keyEnv?:string
+  models:{id:string;reasoning:boolean;contextWindow:number;maxTokens:number}[]
+}
+export type Reminder='never'|'background'|'always'
+export const languages=['system','zh-CN','en','zh-TW','ko','ru','ar'] as const
+/** 配色不强制明暗模式。跟随系统时可单独指定夜间配色，留空则与日间共用。 */
+export const palettes=['neutral','mist','rose','pine','sand','lilac','blue','dusk','ember','contrast','zenburn'] as const
+/** 视图偏好可进入普通快照。禁止在该类型添加命令、凭证或资源正文。 */
+export interface InterfaceOptions {
+  language:typeof languages[number]; theme:'light'|'dark'|'system'; palette:typeof palettes[number]; darkPalette:typeof palettes[number]|'same'
+  uiFont:string; codeFont:string; uiWeight:number; codeWeight:number; uiSize:number; chatSize:number; codeSize:number; width:number
+  sendKey:'enter'|'modifier'|'multiline'; shortcut:'steer'|'followUp'; spellcheck:boolean; expanded:boolean; showContext:boolean
+  completion:Reminder; attention:Reminder; systemAlerts:boolean; reducedMotion:boolean
+}
+export const defaults:InterfaceOptions={language:'zh-CN',theme:'system',palette:'neutral',darkPalette:'same',uiFont:'',codeFont:'',uiWeight:400,codeWeight:400,
+  uiSize:14,chatSize:15,codeSize:13,width:736,sendKey:'enter',shortcut:'steer',spellcheck:true,expanded:false,showContext:true,
+  completion:'never',attention:'never',systemAlerts:false,reducedMotion:false}
+/** 仅本实例的事件，按单调序号去重。没有审批参数、标题、消息内容或允许操作的票据。 */
+export interface AlertEvent { seq:number; expires:number; thread:string; kind:'completion'|'attention'; failed?:boolean }
 export interface Preferences {
   defaultModel?:string; disabledModels:string[]; disabledSkills:string[]; depths:Record<string,Level>
-  servers:ServerSpec[]; snippets:(SkillInfo & {body:string})[]
+  servers:ServerSpec[]; snippets:SkillText[]; hiddenSkills?:string[]; packs?:ResourcePack[]; gateways?:Gateway[]
+  ui?:InterfaceOptions; disabledTools?:string[]; instructions?:string
 }
 /** 与常规会话快照分离：只有打开管理中心才传管理清单，写入绑定所见版本。 */
 export interface Management {
-  revision:string; config:Preferences; catalog:Model[]; skills:(SkillInfo & {source:string})[]
-  externalServers?:{name:string;source:string}[]
+  revision:string; config:Preferences; catalog:Model[]; skills:(SkillInfo & {source:string;manual?:boolean;conflict?:boolean})[]
+  externalServers?:{name:string;source:string}[]; signedIn?:string[]
+  /** 页面重载只暴露本项目本实例的非敏感请求标识，不在清单或持久化首选项中传递授权链接。 */
+  pendingLogins?:{id:string;name:string}[]
 }
 export interface Page { offset: number; messages: Message[] }
 export interface Thread extends Summary, Page {
@@ -38,7 +69,7 @@ export interface Thread extends Summary, Page {
 export interface Receipt { id: string | null }
 export interface Snapshot {
   instance: string; demo: boolean; coding: boolean; projects: Project[]; models: Model[]
-  threads: Summary[]; selected?: Thread; sync?: SyncInfo; defaultModel?: string
+  threads: Summary[]; selected?: Thread; sync?: SyncInfo; defaultModel?: string; ui?:InterfaceOptions; alerts?:AlertEvent[]
 }
 export interface Prompt {
   project: string; thread?: string; text: string; model: string; level: Level; access: Access

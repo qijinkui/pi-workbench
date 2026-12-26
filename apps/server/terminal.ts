@@ -2,6 +2,7 @@ import { createLocalBashOperations } from '@earendil-works/pi-coding-agent'
 import { StringDecoder } from 'node:string_decoder'
 import { stripVTControlCharacters } from 'node:util'
 import { UserError, type Turn } from './workbench'
+import { commandEnvironment } from './environment'
 
 /**
  * 仅执行工作台用户主动输入、经过审批的单次非交互命令。直接调用本地 Pi shell 后端，
@@ -21,7 +22,8 @@ export async function localCommand(cwd:string, turn:Turn) {
   let code:number|null
   try {
     const result=await createLocalBashOperations().exec(args.command,cwd,{
-      signal,timeout:args.timeout,
+      // 不接受 SDK 默认的完整环境，手工命令不应继承模型和 MCP 连接使用的专用凭据。
+      signal,timeout:args.timeout,env:commandEnvironment(process.env),
       onData(data) {
         if (signal.aborted) return
         if (data.length>remaining) truncated=true
