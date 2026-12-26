@@ -14,10 +14,19 @@ export async function server(driver: Driver, serveUI = true, desktopTicket?: str
     const host = `127.0.0.1:${req.raw.socket.localPort}`
     const origin = req.headers.origin
     const ws = !!req.headers.upgrade
+    // Node 把升级连接移交给插件后不再负责 HTTP keep-alive。失败响应必须先写完再关闭套接字，
+    // 否则被拒绝的握手仍会阻塞 server.close()；成功升级被插件接管，不会触发普通响应的 finish。
+    if (ws) {
+      const socket=req.raw.socket
+      reply.raw.once('finish',()=>socket.destroySoon())
+    }
     // 桌面实例还有独立的临时凭证，仅在父进程的非持久 WebKit 容器可见，覆盖静态资源和升级请求。
     const authorized = !desktopTicket || req.headers.cookie?.split(/;\s*/).includes(`pw_session=${desktopTicket}`)
+    // 从其他端口或站点点开的顶层首页只返回静态壳。iframe、脚本、API、升级与桌面实例没有例外。
+    const landing=!desktopTicket && !ws && req.method==='GET' && req.url==='/' &&
+      req.headers['sec-fetch-mode']==='navigate' && req.headers['sec-fetch-dest']==='document'
     if (!authorized || req.headers.host !== host || ((ws || origin !== undefined || req.method !== 'GET') && origin !== `http://${host}`) ||
-        (req.headers['sec-fetch-site'] && !['same-origin','none'].includes(req.headers['sec-fetch-site'])) ||
+        (!landing && req.headers['sec-fetch-site'] && !['same-origin','none'].includes(req.headers['sec-fetch-site'])) ||
         (req.url.startsWith('/api/') && req.headers['x-workbench'] !== '1')) {
       return reply.code(403).send({ error: '仅允许本机工作台请求' })
     }
@@ -27,6 +36,13 @@ export async function server(driver: Driver, serveUI = true, desktopTicket?: str
   app.setErrorHandler((error, _req, reply) => {
     if (error instanceof UserError) return reply.code(error.status).send({ error: error.message })
     return reply.code(500).send({ error: '本地服务请求失败，请检查工作区与 Pi 配置' })
+  })
+  // 先于 websocket 插件的 preClose 注册，避免未响应关闭帧的客户端拖住桌面进程退出。
+  app.addHook('preClose',async()=>{
+    clearInterval(poll)
+    for (const client of app.websocketServer.clients) client.terminate()
+    // 手动刷新本身是一个未结束的 HTTP 请求，若等 onClose 才取消，关服会反过来等待扫描完成。
+    await bench.close()
   })
   await app.register(websocket, { options: { maxPayload: 1024 } })
   let timer: NodeJS.Timeout | undefined
@@ -49,9 +65,11 @@ export async function server(driver: Driver, serveUI = true, desktopTicket?: str
   })
   app.get('/events', { websocket: true }, socket => { socket.on('error', () => socket.terminate()) })
   app.get<{Querystring: { thread?: string }}>('/api/state', req => bench.snapshot(req.query.thread))
-  app.get<{ Params: {id: string}; Querystring: {before?: string;from?: string} }>('/api/history/:id', req => {
+  // 刷新只重新读取本机状态，不能由请求提供路径、Pi Web 主机或端口。
+  app.post('/api/refresh',async (_req,reply)=>{await bench.refresh(true);return reply.code(204).send()})
+  app.get<{ Params: {id: string}; Querystring: {before?: string;from?: string;revision?:string} }>('/api/history/:id', req => {
     const {before,from} = req.query
-    return bench.page(req.params.id,before===undefined ? undefined : Number(before),from===undefined ? undefined : Number(from))
+    return bench.page(req.params.id,before===undefined ? undefined : Number(before),from===undefined ? undefined : Number(from),req.query.revision)
   })
   app.get<{ Params: {key:string} }>('/api/receipt/:key', req => bench.receipt(req.params.key))
   app.post<{Body: Prompt}>('/api/prompt', (req, reply) => reply.code(202).send({ id: bench.start(req.body) }))
@@ -78,6 +96,7 @@ export async function server(driver: Driver, serveUI = true, desktopTicket?: str
   app.get<{Params: { project: string }}>('/api/review/:project', async req => {
     const id = req.params.project
     if (!driver.projects.some(p => p.id === id)) throw new UserError('工作区不存在', 404)
+    if (driver.projects.find(p=>p.id===id)?.discovered) throw new UserError('请先显式打开可信项目',403)
     try { return await driver.review(id) }
     catch { throw new UserError('无法读取差异。请检查 Git 工作区或差异是否超过 2 MiB。', 422) }
   })
@@ -93,6 +112,11 @@ export async function server(driver: Driver, serveUI = true, desktopTicket?: str
       app.get(`/assets/${file.name}`, (_, reply) => reply.type(type).send(data))
     }
   }
-  app.addHook('onClose', async () => { await bench.close(); clearTimeout(timer) })
+  // 在开始监听后才启动轮询。关闭连接前清理 WS，避免有页面保持连接时桌面父进程等待超时。
+  let poll:NodeJS.Timeout|undefined
+  app.addHook('onListen',async()=>{
+    if (driver.refresh) poll=setInterval(()=>{ void bench.refresh().catch(()=>{/* 单次读取失败不终止后续补扫。 */}) },2500).unref()
+  })
+  app.addHook('onClose', async () => { clearTimeout(timer) })
   return app
 }

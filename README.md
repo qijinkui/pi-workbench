@@ -4,7 +4,7 @@
 
 A local workspace for the [Pi coding agent](https://pi.dev/). Follow work across projects, approve individual tool calls, run a test command, and review Git changes. The interface is in Simplified Chinese.
 
-## Try it offline
+## Connect to local Pi
 
 Use Node.js 24 LTS with Corepack. The project pins pnpm 10.30.3.
 
@@ -13,26 +13,29 @@ git clone https://github.com/qijinkui/pi-workbench.git
 cd pi-workbench
 corepack pnpm install --frozen-lockfile
 corepack pnpm build
-corepack pnpm demo
+corepack pnpm start
 ```
 
-Open **http://127.0.0.1:31415**. Demo projects, approvals, files, replies and diffs are synthetic. There is no access to a Pi account or real workspace. Stop with Ctrl+C.
+Open **http://127.0.0.1:31415** on a trusted single-user machine. With no arguments, the app discovers local Pi sessions across projects and lists models available through Pi. It does not send a prompt or grant workspace access on startup. Stop with Ctrl+C. For synthetic data without a Pi account, use `corepack pnpm demo` instead.
+
+The app follows saved messages and reads activity IDs from the optional local Pi Web status endpoint. It cannot observe unsaved tokens or approve or stop another process's work. Continuing an external thread creates a separate session. Use the refresh button to rescan sessions and models. If the model or thinking level becomes unavailable, choose a replacement before sending. If the source changes while you write, review the new context and confirm it. If it disappears, open the draft to copy its full text.
 
 ## Build the Mac app
 
 On Apple Silicon with macOS 14.5+ and Xcode Command Line Tools, run `corepack pnpm mac` after installing dependencies. The output directory under `dist/` contains a standalone `.app`, ZIP and SHA-256 checksum. The build verifies a pinned official Node archive. Set `PW_NODE_ARCHIVE` to use a local copy of that archive. The application is ad-hoc signed, **not Developer ID signed or notarized**. Build from trusted source; do not disable system security protections.
 
-Open the app to start in demo mode. Press ⌘O to select trusted folders. Choose permissions on each switch. Switching stops the previous server and discards temporary drafts; it does not roll back changes. The app includes Node and production dependencies. Configure a Pi provider beforehand for model access.
+Open the app to connect to Pi in chat-only mode. Press ⌘O to select trusted folders and enable coding, then choose per-tool approval in the composer. Return via File → 全部 Pi 会话. Choose permissions on each switch. Switching stops the previous server and discards temporary drafts; it does not roll back changes. The app includes Node and production dependencies. Configure a Pi provider beforehand for model access.
 
 ## Run with Pi in a browser
 
-After configuring Pi and stopping the demo, run:
+For coding, configure Pi and start a scoped server instead:
 
 ```sh
 corepack pnpm start --workspace /absolute/path/to/a/trusted/project --history --tools --terminal
 ```
 
-- Repeat `--workspace` to add projects. The default is the current directory. `--port 0` selects a free port.
+- Repeat `--workspace` to restrict discovery to selected projects. Project capabilities without a workspace use the current directory. `--port 0` selects a free port.
+- `--pi-web-port N` selects a loopback Pi Web status endpoint (default 30141 in discovery mode, 0 in scoped mode). Use 0 to disable it. No cookies or credentials are forwarded.
 - `--history` shows the active context of existing Pi sessions. Continuing one forks a new file. New Pi chats persist through the SDK even without this flag.
 - `--tools` makes guarded coding available. Select it in the composer. Every read, write, edit and shell call requires separate approval. An approval expires after two minutes. Chat mode registers no tools.
 - `--resources` opts into Pi user and project skills and context instructions, potentially including ancestor directories. Extensions are not auto-discovered.
@@ -46,7 +49,7 @@ corepack pnpm start --workspace /absolute/path/to/a/trusted/project --history --
 - Navigate by project or search by title. Drafts, pins and aliases belong to the current tab and service instance. Changes to these labels never rename a Pi file.
 - Queue one chat-only follow-up. It runs only on successful completion, not on interruption, truncation or failure. On lost responses the client can query the original receipt instead of replaying a request.
 - Inspect tracked UTF-8 files up to 256 KiB. Hidden paths, symlinks and common key filenames are excluded. This is not a secret scanner. Git review shows tracked changes against HEAD and untracked names, without staging or restoring files.
-- Run `corepack pnpm test` for isolated Git and SDK tests with a scripted local provider. Run `node tests/desktop.mjs '/path/to/Pi Workbench.app'` for the Mac bundle verification. Rebuild and restart after UI changes.
+- Run `corepack pnpm accept` for type checking, a Web build, isolated Git and SDK tests with a scripted local provider, and a production dependency audit. `corepack pnpm accept:mac` also builds and verifies a relocated Mac bundle, including a WebKit model switch and fork. Rebuild and restart after UI changes.
 
 Arbitrary extension execution, subagent management, interactive PTYs, English UI and automatic updates are not included. See [architecture and acceptance tests](docs/architecture.md) (Chinese).
 

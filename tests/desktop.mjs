@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -20,15 +20,22 @@ const home=await mkdtemp(join(tmpdir(),'pw-install-'))
 const agent=join(home,'agent'), project=join(home,'demo project')
 const env={HOME:home,USERPROFILE:home,PI_CODING_AGENT_DIR:agent,PI_SKIP_VERSION_CHECK:'1',TSX_DISABLE_CACHE:'1',
   PATH:`/usr/bin:/bin:/usr/sbin:/sbin:${join(resources,'bin')}`}
-let requests=0
+let requests=0,sessionId
+const nonce=randomUUID()
 const upstream=createServer(async(req,res)=>{
+  if (req.url==='/api/agent/running') {
+    assert.equal(req.method,'GET');assert.equal(req.headers.cookie,undefined)
+    res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({runningSessionIds:[sessionId]}));return
+  }
   let body=''
   for await(const chunk of req)body+=chunk
   requests++
-  const valid=body.includes('reply-to-bundle')
+  const model=JSON.parse(body).model
+  const valid=body.includes('reply-to-bundle') && !body.includes('默认模型草稿') && (requests===1?model==='offline':
+    model===nonce && body.includes('桌面派生验证') && body.includes('bundle-response') && body.includes('外部追加'))
   res.writeHead(200,{'content-type':'text/event-stream'})
-  for(const text of [valid?'bundle-response':'unexpected','']) {
-    const event={id:'fixture',model:'offline',object:'chat.completion.chunk',created:1,
+  for(const text of [valid?(requests===1?'bundle-response':'fork-response'):'unexpected','']) {
+    const event={id:'fixture',model,object:'chat.completion.chunk',created:1,
       choices:[{index:0,delta:{role:'assistant',content:text},finish_reason:text?null:'stop'}]}
     res.write(`data: ${JSON.stringify(event)}\n\n`)
   }
@@ -91,8 +98,49 @@ try {
   await mkdir(agent);await mkdir(project)
   upstream.listen(0,'127.0.0.1');await once(upstream,'listening')
   await writeFile(join(agent,'models.json'),JSON.stringify({providers:{fixture:{apiKey:'fixture',api:'openai-completions',
-    baseUrl:`http://127.0.0.1:${upstream.address().port}/v1`,models:[{id:'offline'}]}}}))
+    baseUrl:`http://127.0.0.1:${upstream.address().port}/v1`,models:[{id:'offline'},{id:nonce}]}}}))
   await verify(false);await verify(true)
+  // 以刚才真实 SDK 落盘的记录作为外部会话。WebKit 必须识别运行状态、选择随机模型并派生，
+  // 最终复核请求数、原文件和新文件，避免仅凭页面文案误判成功。
+  const folder=join(agent,'sessions',(await readdir(join(agent,'sessions')))[0])
+  const original=join(folder,(await readdir(folder))[0])
+  const before=await readFile(original,'utf8')
+  sessionId=JSON.parse(before.split('\n')[0]).id
+  const live=exec(join(app,'Contents/MacOS/Workbench'),['--fixture-test'],{
+    env:{...env,PW_FIXTURE_ID:nonce,PW_FIXTURE_PORT:String(upstream.address().port)},cwd:home,timeout:40000})
+  // 用 WebKit 的固定阶段标记替代延时猜测。只有测试进程能改本次临时目录，应用只能通过真实同步察觉变动。
+  const changes=async()=>{
+    const lines=createInterface({input:live.child.stdout})
+    let expected=before,moved=false
+    for await (const stage of lines) {
+      if (stage==='fixture-update') {
+        assert.equal(requests,1);assert.equal(await readFile(original,'utf8'),before)
+        const prev=JSON.parse(before.trimEnd().split('\n').at(-1))
+        const entry={type:'message',id:randomUUID().slice(0,8),parentId:prev.id,timestamp:new Date().toISOString(),
+          message:{role:'user',content:'外部追加',timestamp:Date.now()}}
+        const extra=JSON.stringify(entry)+'\n'
+        expected+=extra;await appendFile(original,extra)
+        const config=join(agent,'models.json'),settings=JSON.parse(await readFile(config,'utf8'))
+        settings.providers.fixture.models=[{id:nonce}]
+        await writeFile(config+'.next',JSON.stringify(settings));await rename(config+'.next',config)
+      } else if (stage==='fixture-remove') {
+        assert.equal(requests,2);assert.equal(await readFile(original,'utf8'),expected)
+        assert.equal((await readdir(folder)).filter(name=>name.endsWith('.jsonl')).length,2)
+        await rename(original,original+'.moved');moved=true
+      }
+    }
+    assert(moved && expected!==before);assert.equal(await readFile(original+'.moved','utf8'),expected)
+  }
+  try {
+    const [result]=await Promise.all([live,changes()])
+    assert(result.stdout.includes('desktop-webkit-smoke-ok'))
+  } finally {
+    if (live.child.exitCode===null && live.child.signalCode===null) live.child.kill('SIGTERM')
+    await live.catch(()=>{})
+  }
+  assert.equal(requests,2)
+  console.log('desktop-draft-revision-recovery-ok')
+  console.log('desktop-live-model-fork-ok')
   console.log('desktop-webkit-sdk-restart-ok')
 } finally {
   upstream.closeAllConnections();upstream.close()

@@ -3,7 +3,17 @@ import type { Level, Prompt, Receipt, Snapshot } from '../../../packages/protoco
 import { api, useSessionValue } from './state'
 
 export type Location = { id?:string; project:string; draft?:string }
-export interface Draft { target:Location; text:string; requestId:string; attempted?:boolean }
+export interface Draft { target:Location; text:string; requestId:string; attempted?:boolean; revision?:string; choice:Selection }
+export interface Selection {model:string;level:Level}
+
+/** 优先使用用户已选或写草稿时锁定的目标；撤权时保留原 ID，交由输入框阻止发送。 */
+export function selection(data:Snapshot,choice?:Selection):Selection {
+  if (choice) return choice
+  const id=data.selected?.model ?? data.defaultModel ?? data.models[0]?.id ?? ''
+  const model=data.models.find(m=>m.id===id)
+  const level=data.selected?.level
+  return {model:id,level:level && (!model?.levels || model.levels.includes(level)) ? level : model?.preferred??'medium'}
+}
 
 /**
  * 导航历史与草稿索引解耦。截断前进栈不删除未发送内容。请求标识只在用户编辑草稿时更新，
@@ -20,12 +30,14 @@ export function useNavigation(initial:Snapshot) {
   const target=nav.history[nav.index]
   const key=target.id ?? `new:${target.draft}`
   const draft=drafts[key]
-  function edit(text:string) {
+  /** 第一次编辑同时绑定来源版本和实际显示的模型。后续输入绝不隐式接受外部文件的新版本。 */
+  function edit(text:string,selected:Selection,revision?:string) {
     if (writing.current) return
+    // 与正文在同一个 sessionStorage 值里提交。容量不足时不能出现正文已保存、供应商却丢失的半份草稿。
     const requestId=crypto.randomUUID()
     save(prev=>{
       const next={...prev}
-      if (text) next[key]={target,text,requestId}
+      if (text) next[key]={target,text,requestId,revision:prev[key]?.revision??revision,choice:prev[key]?.choice??selected}
       else delete next[key]
       return next
     })
@@ -50,7 +62,8 @@ export function useNavigation(initial:Snapshot) {
     if (input) setChoices(prev=>({...prev,[id]:{model:input.model,level:input.level}}))
     if (version.current===generation) {
       warn('')
-      if (!target.id) open({id,project:target.project})
+      // 外部会话首次续聊返回独立派生 ID，回执恢复和正常提交必须跳到同一个新线程。
+      if (target.id!==id) open({id,project:target.project})
     }
   }
   const lookup=()=>api<Receipt>(`receipt/${encodeURIComponent(draft.requestId)}`)
@@ -76,7 +89,8 @@ export function useNavigation(initial:Snapshot) {
 
   /** 用户明确发送才允许写请求。服务端接受后即使连接断开，也先用只读回执核对，不重放。 */
   async function send(input:Prompt,refresh:()=>void) {
-    if (writing.current || !draft) return
+    if (writing.current || !draft || draft.revision!==input.revision ||
+        draft.choice.model!==input.model || draft.choice.level!==input.level) return
     const generation=version.current
     writing.current=true;setPending(true);warn('')
     try {
@@ -95,5 +109,15 @@ export function useNavigation(initial:Snapshot) {
     } finally { writing.current=false;setPending(false);refresh() }
   }
   return {target,key,nav,jump,open,draft,drafts,choices,pending,problem,warn,edit,send,reconcile,
+    confirm:(revision:string)=>{
+      // 保留已尝试请求的幂等键，确认新上下文也不能导致丢回执的旧请求重发。
+      if (!writing.current && draft) save(prev=>({...prev,[key]:{...draft,revision}}))
+    },
+    choose:(model:string,level:Level)=>{
+      if (writing.current) return
+      const choice={model,level}
+      setChoices(prev=>({...prev,[key]:choice}))
+      save(prev=>prev[key]?{...prev,[key]:{...prev[key],choice}}:prev)
+    },
     discard:(k:string)=>{if(!writing.current)save(prev=>{const next={...prev};delete next[k];return next})}}
 }

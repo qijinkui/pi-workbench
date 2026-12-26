@@ -1,11 +1,13 @@
-import { readFileSync, realpathSync, statSync } from 'node:fs'
-import { basename, join } from 'node:path'
-import { createHash } from 'node:crypto'
+import { realpathSync, statSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
+import { homedir } from 'node:os'
 import {
-  createAgentSession, createExtensionRuntime, ModelRuntime, parseSessionEntries,
+  createAgentSession, createExtensionRuntime, ModelRuntime,
   getAgentDir, loadProjectContextFiles, loadSkills, SessionManager, SettingsManager, type ResourceLoader, type Skill,
 } from '@earendil-works/pi-coding-agent'
-import type { Message, Project, Summary } from '../../packages/protocol'
+import type { Project } from '../../packages/protocol'
+import { Catalog } from './catalog'
+import { opaque, SessionIndex } from './sessions'
 import { branch, review, worktrees } from './git'
 import { preview, trackedFiles } from './files'
 import { guardedTools } from './tools'
@@ -39,36 +41,37 @@ function isolatedResources({skills,agentsFiles}: Resources): ResourceLoader {
   }
 }
 
-/** 仅读取活动分支的普通对话文本，不传递思考块、原始工具输出或认证上下文。 */
-function transcript(manager: SessionManager) {
-  const out: Message[] = []
-  for (const m of manager.buildSessionContext().messages) {
-    if (m.role !== 'assistant' && m.role !== 'user') continue
-    const text = typeof m.content === 'string' ? m.content : m.content.map(part => part.type === 'text' ? part.text : '').join('')
-    if (text) out.push({ role: m.role, text })
+/** SDK 初次写入前父目录可能还不存在，先规范化已有祖先，避免 macOS /var 别名导致重复收录。 */
+function canonical(path:string):string {
+  try {return realpathSync(path)} catch {
+    if (dirname(path)===path) return path
+    return join(canonical(dirname(path)),basename(path))
   }
-  return out
 }
 
 /**
- * 目录和模型只能从启动时生成的白名单选择。历史文件只读预览；首次续聊时派生新文件，
- * 避免与 CLI/Pi Web 在原 JSONL 上竞争写入。后续各轮共用该会话的管理器，不共用 SDK 运行时。
+ * 自动发现只建立对话映射，绝不把历史头中的 cwd 直接当成项目授权。显式目录才允许 Git、
+ * 工具、终端及项目资源。模型与外部历史动态刷新，运行任务始终持有独立的 SDK 生命周期。
  */
 export async function piDriver(paths: string[], coding: boolean, historyEnabled: boolean,
-  options: {resources?: boolean; worktrees?: boolean; terminal?:boolean} = {}): Promise<Driver> {
+  options: {resources?: boolean; worktrees?: boolean; terminal?:boolean; discover?:boolean; piWebPort?:number} = {}): Promise<Driver> {
   const supplied = options.worktrees ? (await Promise.all(paths.map(worktrees))).flat() : paths
   const roots = [...new Set(supplied.map(p => realpathSync(p)))]
-  if (!roots.length) throw new UserError('没有可用工作区')
+  if (options.discover ? roots.length || coding || options.terminal || options.resources || options.worktrees || !historyEnabled : !roots.length) {
+    throw new UserError('自动发现与项目授权不能混用')
+  }
   const resources = new Map<string, Resources>()
   const byProject = new Map<string,string>()
   const projects: Project[] = []
-  const history: Summary[] = []
-  const sources = new Map<string, { path: string; cwd: string; modified: number }>()
+  const catalog=new Catalog()
+  const index=new SessionIndex(roots,options.piWebPort??0)
+  let storage:string|undefined
+  const owned=new Set<string>()
   const managers = new Map<string, SessionManager>()
   for (const cwd of roots) {
     if (!statSync(cwd).isDirectory()) throw new Error('工作区必须是目录')
     // 使用规范目录的稳定标识而不是启动参数序号，重排项目不会改变会话归属。
-    const project = createHash('sha256').update(cwd).digest('hex').slice(0,24)
+    const project = opaque(cwd)
     byProject.set(project, cwd)
     const context = resourcesFor(cwd,options.resources)
     resources.set(project,context)
@@ -76,60 +79,77 @@ export async function piDriver(paths: string[], coding: boolean, historyEnabled:
     const name = roots.filter(p => basename(p) === base).length > 1 ? `${base} · ${project.slice(0,6)}` : base
     projects.push({ id:project, name, branch:await branch(cwd), instructions:!!context.agentsFiles.length,
       skills:context.skills.map(({name,description})=>({name,description:description.slice(0,240)})) })
-    if (!historyEnabled) continue
-    for (const item of await SessionManager.list(cwd)) {
-      if (item.cwd !== cwd || !item.messageCount) continue
-      const id = `${project}:${item.id}`
-      sources.set(id, { path: item.path, cwd, modified: statSync(item.path).mtimeMs })
-      history.push({ id, project, title: (item.name || item.firstMessage || 'Pi').slice(0,60), updated: item.modified.getTime(), phase: 'done' })
-    }
   }
-  const catalog = await ModelRuntime.create()
-  const models = await (async () => {
-    try { return (await catalog.getAvailable()).map(m => ({ provider: m.provider, name: m.id, id: `${m.provider}/${m.id}` })) }
-    finally { await catalog.dispose() }
-  })()
-
-  return {
-    projects, models, history, coding, demo: false,
-    command: options.terminal ? turn=>localCommand(byProject.get(turn.input.project)!,turn) : undefined,
-    files: project => trackedFiles(byProject.get(project)!),
-    preview: (project,path) => preview(byProject.get(project)!,path),
-    review: project => review(byProject.get(project)!),
-    load(id) {
-      const source = sources.get(id)
-      if (!source) throw new UserError('找不到历史会话', 404)
-      // 被回收的历史缓存不能悄悄重读为不同的会话分支，否则已保存的分页位置会指向其他消息。
-      if (statSync(source.path).mtimeMs !== source.modified) throw new UserError('来源会话已更新，请重启工作台刷新',409)
-      // 使用内存视图，浏览旧版记录时不触发原地格式迁移。
-      const entries = parseSessionEntries(readFileSync(source.path, 'utf8'))
-      return transcript(SessionManager.inMemory(source.cwd, undefined, entries))
+  function trusted(project:string) {
+    const cwd=byProject.get(project)
+    if (!cwd || !roots.includes(cwd)) throw new UserError('请先显式打开可信项目',403)
+    return cwd
+  }
+  // 增量加入而不删除已访问项目：外部删除最后一个会话后，原项目的草稿仍有明确归属。
+  function discover(cwd:string) {
+    const id=opaque(cwd)
+    if (byProject.has(id)) return
+    const base=basename(cwd)||'/'
+    const same=projects.filter(p=>basename(byProject.get(p.id)!)===basename(cwd))
+    for (const p of same) p.name=`${base} · ${p.id.slice(0,6)}`
+    byProject.set(id,cwd)
+    projects.push({id,name:same.length?`${base} · ${id.slice(0,6)}`:base,branch:null,discovered:true})
+  }
+  let fingerprint=''
+  const driver:Driver={
+    projects, models:[], history:[], coding, demo: false,
+    async refresh(force,signal) {
+      // 配置与目录按同一代发布；切换 sessionDir 只影响新建与派生，已开始的本地任务继续使用原会话管理器。
+      await catalog.refresh(force,signal)
+      if (historyEnabled && catalog.settingsReady) await index.refresh(owned,signal,catalog.sessionDir)
+      signal.throwIfAborted()
+      if (catalog.settingsReady) storage=catalog.sessionDir
+      if (options.discover) {
+        for (const item of index.history) discover(index.cwd(item.id)!)
+        if (!projects.length) discover(homedir())
+      }
+      const sync={...index.sync,warning:[index.sync.warning,catalog.warning].filter(Boolean).join(' ')||undefined}
+      const defaultModel=catalog.preferred(index.history)
+      const next=JSON.stringify([projects,catalog.models,index.history,sync,defaultModel])
+      if (next===fingerprint) return false
+      fingerprint=next
+      Object.assign(driver,{sync,models:catalog.models,history:index.history,defaultModel})
+      return true
     },
+    command: options.terminal ? turn=>localCommand(trusted(turn.input.project),turn) : undefined,
+    files: async project => trackedFiles(trusted(project)),
+    preview: async (project,path) => preview(trusted(project),path),
+    review: async project => review(trusted(project)),
+    verify: (id,version)=>{index.verify(id,version)},
+    load: id=>index.load(id),
     async run(turn) {
       const {id,input,signal,append} = turn
       const cwd = byProject.get(input.project)
-      if (!cwd) throw new UserError('工作区不可用')
-      const selected = models.find(m => m.id === input.model)!
-      const modelRuntime = await ModelRuntime.create({ signal })
+      if (!cwd || !statSync(cwd,{throwIfNoEntry:false})?.isDirectory()) throw new UserError('工作区不可用，请检查目录')
+      const selected = driver.models.find(m => m.id === input.model)
+      if (!selected) throw new UserError('所选模型已不可用，请重新选择')
+      const modelRuntime = await ModelRuntime.create({ signal,allowModelNetwork:false })
       try {
+        // 排队期间可能撤销登录。按最新认证目录重新验证，禁止用 getModel 的静态目录兜底。
+        const available=await modelRuntime.getAvailable(selected.provider,{signal})
+        const model=available.find(m=>m.id===selected.name && m.provider===selected.provider)
         signal.throwIfAborted()
-        const model = modelRuntime.getModel(selected.provider, selected.name)
-        if (!model) throw new UserError('所选模型已不可用，请重新选择')
+        if (!model || modelRuntime.getError()) throw new UserError('所选模型已不可用，请刷新后重新选择')
         let manager = managers.get(id)
         if (!manager) {
-          const source = sources.get(id)
-          if (source && statSync(source.path).mtimeMs !== source.modified) {
-            throw new UserError('来源会话已更新，请重启工作台刷新后再继续')
-          }
-          manager = source ? SessionManager.forkFrom(source.path, cwd) : SessionManager.create(cwd)
-          managers.set(id, manager)
+          const origin=turn.source ?? (id.startsWith('pi:')?{id,revision:input.revision}:undefined)
+          manager=origin ? index.fork(origin.id,origin.revision,cwd) : SessionManager.create(cwd,storage)
+          owned.add(canonical(manager.getSessionFile()!))
+          managers.set(id,manager)
         }
-        const customTools = coding && input.access==='coding' ? guardedTools(cwd,turn) : []
+        const previous=manager.getBranch().findLast(e=>e.type==='model_change')
+        const continuing=manager.getEntries().length>0
+        const customTools = coding && input.access==='coding' ? guardedTools(trusted(input.project),turn) : []
         const tools = customTools.map(tool=>tool.name)
         const { session } = await createAgentSession({
-          cwd, model, modelRuntime, sessionManager: manager, resourceLoader: isolatedResources(resources.get(input.project)!),
+          cwd, model, modelRuntime, sessionManager: manager, resourceLoader: isolatedResources(resources.get(input.project)??{skills:[],agentsFiles:[]}),
           settingsManager: SettingsManager.inMemory({ retry: { enabled: false } }),
-          thinkingLevel: input.level, tools, customTools,
+          thinkingLevel: continuing?undefined:input.level, tools, customTools,
         })
         // 先绑定订阅再发消息；初始化期间也可能已收到停止。prompt 完成或抛错后都要解绑。
         let aborting: Promise<void> | undefined
@@ -156,6 +176,15 @@ export async function piDriver(paths: string[], coding: boolean, historyEnabled:
         })
         try {
           signal.throwIfAborted()
+          // 已有历史仅传构造参数不会写入切换记录。通过 SDK 持久化本会话的选择，绝不改写全局偏好。
+          if (continuing && (previous?.modelId!==model.id || previous.provider!==model.provider)) {
+            await session.setModel(model,{persist:false})
+          }
+          session.setThinkingLevel(input.level,{persist:false})
+          if (session.thinkingLevel!==input.level) throw new UserError('模型支持的思考深度已变化，请刷新')
+          const recorded=manager.getBranch().findLast(e=>e.type==='thinking_level_change')
+          if (recorded?.thinkingLevel!==session.thinkingLevel) manager.appendThinkingLevelChange(session.thinkingLevel)
+          signal.throwIfAborted()
           // SDK 版本或配置变化时必须闭锁，不能悄悄启用没有审批包装的同名内置工具。
           const actual = session.getActiveToolNames()
           if (actual.length !== tools.length || actual.some(n=>!tools.includes(n))) throw new UserError('工具列表与本轮授权不匹配')
@@ -173,4 +202,6 @@ export async function piDriver(paths: string[], coding: boolean, historyEnabled:
       } finally { await modelRuntime.dispose() }
     },
   }
+  await driver.refresh!(true,new AbortController().signal)
+  return driver
 }

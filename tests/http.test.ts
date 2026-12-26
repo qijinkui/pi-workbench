@@ -1,4 +1,5 @@
 import { once } from 'node:events'
+import { request } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import WebSocket from 'ws'
 import { execFileSync } from 'node:child_process'
@@ -9,6 +10,41 @@ import { expect, it } from 'vitest'
 import { server } from '../apps/server/http'
 import { demoDriver } from '../apps/server/demo'
 import { review } from '../apps/server/git'
+
+/** Node fetch 会重写 Sec-Fetch-Mode，使用原生 HTTP 逐项构造浏览器外链、嵌入和资源请求。 */
+const navigation={'sec-fetch-site':'cross-site','sec-fetch-mode':'navigate','sec-fetch-dest':'document'}
+function get(origin:string,path:string,headers:Record<string,string>) {
+  return new Promise<{status:number;body:string}>((resolve,reject)=>{
+    request(origin+path,{headers,signal:AbortSignal.timeout(3000)},res=>{
+      let body='';res.setEncoding('utf8');res.on('data',s=>body+=s)
+      res.on('end',()=>resolve({status:res.statusCode!,body}))
+    }).on('error',reject).end()
+  })
+}
+
+/** 真实首页与构建资源必须可加载，但相同请求头不能用于绕过 API、WS、Origin 或 Host 的检查。 */
+it('外部链接可打开首页；跨站嵌入、资源、API、WS 和错误来源继续拒绝',async()=>{
+  const app=await server(demoDriver())
+  const origin=await app.listen({host:'127.0.0.1',port:0})
+  try {
+    for (const site of ['cross-site','same-site','same-origin','none']) {
+      const entry=await get(origin,'/',{...navigation,'sec-fetch-site':site})
+      expect(entry.status).toBe(200)
+      const assets=[...entry.body.matchAll(/(?:src|href)="(\/assets\/[^"?]+)"/g)]
+      expect(assets.length).toBeGreaterThanOrEqual(2)
+      for (const [,path] of assets) expect((await get(origin,path,{'sec-fetch-site':'same-origin'})).status).toBe(200)
+      expect((await get(origin,assets[0][1],navigation)).status).toBe(403)
+    }
+    const denied:Record<string,string>[]=[{'sec-fetch-dest':'iframe'},{'sec-fetch-mode':'cors'},{origin:'https://example.org'},{host:'example.org'}]
+    for (const extra of denied) {
+      expect((await get(origin,'/',{...navigation,...extra})).status).toBe(403)
+    }
+    expect((await get(origin,'/api/state',{...navigation,'x-workbench':'1'})).status).toBe(403)
+    const ws=new WebSocket(origin.replace('http:','ws:')+'/events',{origin:'https://example.org'})
+    const [error]=await once(ws,'error')
+    expect(error.message).toContain('403')
+  } finally {await app.close()}
+})
 
 /** 使用真实随机回环端口，不依赖开发服务，也不访问用户已有的工作目录。 */
 it('请求必须来自本地工作台；断开页面后任务仍可从快照恢复', async () => {
@@ -44,12 +80,36 @@ it('请求必须来自本地工作台；断开页面后任务仍可从快照恢�
   } finally { await app.close() }
 })
 
+/** 使用真实 HTTP 保持一次刷新在途。如果只在 onClose 中取消，Fastify 会等待未完成的请求。 */
+it('关服先取消手动同步，不等待扫描或客户端超时',async()=>{
+  const driver=demoDriver(),started=Promise.withResolvers<void>()
+  let aborted=false
+  driver.refresh=async(force,signal)=>{
+    if (!force) return false
+    started.resolve()
+    await once(signal,'abort')
+    aborted=true
+    return false
+  }
+  const app=await server(driver,false)
+  const origin=await app.listen({host:'127.0.0.1',port:0})
+  try {
+    const {instance}=await (await fetch(origin+'/api/state',{headers:{'x-workbench':'1'}})).json()
+    const headers={origin,'x-workbench':'1','x-workbench-instance':instance}
+    const request=fetch(origin+'/api/refresh',{method:'POST',headers,signal:AbortSignal.timeout(3000)})
+    await started.promise
+    const [result]=await Promise.all([request,app.close()])
+    expect(result.status).toBe(204);expect(aborted).toBe(true)
+  } finally {await app.close()}
+})
+
 /** 模拟注册回执后响应丢失；查询接口只返回 id，不返回用户消息或审批参数。 */
 it('桌面实例拒绝未持票的连接，刷新后可用回执恢复原线程',async()=>{
   const ticket=randomUUID()
   const app=await server(demoDriver(),false,ticket)
   const origin=await app.listen({host:'127.0.0.1',port:0})
   try {
+    expect((await get(origin,'/',navigation)).status).toBe(403)
     const client={'x-workbench':'1'}
     expect((await fetch(origin+'/api/state',{headers:client})).status).toBe(403)
     const auth={...client,cookie:`pw_session=${ticket}`}

@@ -25,7 +25,7 @@ function groupTools(thread: Page) {
 }
 
 /** 线程切走时只保存绝对页尾与页内像素位置，不在浏览器缓存其他线程的消息正文。 */
-export interface Position { before?:number; from?:number; top:number }
+export interface Position { before?:number; from?:number; top:number; revision?:string }
 
 /**
  * 只有接近底部时才跟随流式内容。父级按会话 id 重新挂载组件，离开时记录偏移；
@@ -38,7 +38,9 @@ export function Conversation({ thread, positions }: { thread: Thread; positions:
   const [page,setPage]=useState<Page>()
   const [error,fail]=useState('')
   const previous=useRef<AbortController | null>(null)
-  const cursor=useRef<Position | undefined>(positions.get(thread.id))
+  const savedPosition=positions.get(thread.id)
+  const version=useRef(thread.revision)
+  const cursor=useRef<Position | undefined>(thread.revision===savedPosition?.revision ? savedPosition : undefined)
   const restore=useRef(0)
   // 回看只渲染一页。增量到达时页边界不变，不把用户拖回最新一条。
   async function read(before?: number,forward=false,top=0) {
@@ -48,7 +50,8 @@ export function Conversation({ thread, positions }: { thread: Thread; positions:
     fail('')
     if (before===undefined) {follow.current=true;cursor.current=undefined;setAway(false);setPage(undefined);return}
     try {
-      const next=await api<Page>(`history/${encodeURIComponent(thread.id)}?${forward?'from':'before'}=${before}`,undefined,c.signal)
+      const version=thread.revision?`&revision=${thread.revision}`:''
+      const next=await api<Page>(`history/${encodeURIComponent(thread.id)}?${forward?'from':'before'}=${before}${version}`,undefined,c.signal)
       if(!c.signal.aborted){
         follow.current=false;restore.current=top
         // 短尾页必须按起点恢复，否则倒取 200 条会重复上一页的消息。
@@ -57,6 +60,14 @@ export function Conversation({ thread, positions }: { thread: Thread; positions:
       }
     } catch { if(!c.signal.aborted)fail('读取历史失败，请重试') }
   }
+  // 外部文件可能切换分支或被压缩；旧页的绝对游标不能用于新版本。正常底部跟随无需重挂载。
+  useLayoutEffect(()=>{
+    if (version.current===thread.revision) return
+    version.current=thread.revision
+    previous.current?.abort()
+    if (cursor.current || page) {cursor.current=undefined;follow.current=true;setPage(undefined);setAway(false)}
+    fail('')
+  },[thread.revision])
   const visible=page??thread
   const end=visible.offset+visible.messages.length
   useLayoutEffect(()=>{if(page)viewport.current!.scrollTop=restore.current},[page])
@@ -70,7 +81,7 @@ export function Conversation({ thread, positions }: { thread: Thread; positions:
     return () => {
       previous.current?.abort()
       if (follow.current && !cursor.current?.before && cursor.current?.from===undefined) positions.delete(thread.id)
-      else positions.set(thread.id,{...cursor.current,top:el.scrollTop})
+      else positions.set(thread.id,{...cursor.current,top:el.scrollTop,revision:version.current})
     }
   }, [thread.id, positions])
   useLayoutEffect(() => {
@@ -97,6 +108,7 @@ export function Conversation({ thread, positions }: { thread: Thread; positions:
           if (role === 'notice') return <p className="notice" key={i}>{lines[0]}</p>
           return <Answer text={lines[0]} key={i}/>
         })}
+        {!page && thread.external && <div className="activity"><LoaderCircle size={15} className="spin"/>{thread.external==='waiting'?'Pi Web 等待输入':thread.external==='subagents'?'Pi Web 子代理运行中':'Pi Web 运行中'} · 跟随已保存消息，操作请回原窗口</div>}
         {!page && !thread.waiting && busy(thread.phase) && <div className="activity"><LoaderCircle className="spin" size={15}/>{thread.phase === 'stopping' ? '正在停止…' : '正在处理…'}</div>}
         {!page && thread.phase === 'stopped' && <div className="activity">已停止</div>}
       </article>

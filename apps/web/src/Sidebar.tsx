@@ -21,13 +21,14 @@ export function Sidebar({ data, active, open, back, next, collapse, search, pref
   const [folded, fold] = useState<string[]>([])
   const [running, filter] = useState(false)
   const [editing, edit] = useState<Summary>()
-  const visible = data.threads.filter(t => (!t.terminal || t.updated>0) && (!running || busy(t.phase)))
+  const activeCount=data.threads.filter(t=>busy(t.phase)||t.external).length
+  const visible = data.threads.filter(t => (!t.terminal || t.updated>0) && (!running || busy(t.phase) || t.external))
   const pinned = visible.filter(t => pins.includes(t.id))
   function row(t: Summary) {
     return <div className={`thread row ${t.id===active.id?'active':''}`} key={t.id}>
       <button className="thread-link" onClick={() => open(t)} title={t.title} aria-current={active.id===t.id?'page':undefined}>
-        <span className="ellipsis">{pins.includes(t.id) && <small>{data.projects.find(p=>p.id===t.project)?.name} · </small>}{t.title}</span>
-        {t.waiting ? <small className="waiting">待审批</small> : busy(t.phase) ? <LoaderCircle size={13} className="spin"/> : t.phase==='failed' ? <span className="red">!</span> : <time>{elapsed(t.updated)}</time>}
+        <span className="ellipsis">{pins.includes(t.id) && <small>{data.projects.find(p=>p.id===t.project)?.name} · </small>}{t.forked && <small>副本 · </small>}{t.title}</span>
+        {t.external ? <small className="live" title="由 Pi Web 管理，工作台只读跟随">{t.external==='waiting'?'待输入':t.external==='subagents'?'子代理':'Pi 运行中'}</small> : t.waiting ? <small className="waiting">待审批</small> : busy(t.phase) ? <LoaderCircle size={13} className="spin"/> : t.phase==='failed' ? <span className="red">!</span> : <time>{elapsed(t.updated)}</time>}
       </button>
       <Popup label={`管理 ${t.title}`} className="icon manage" align="end" trigger={<Ellipsis size={15}/>}>
         <Choice onPick={() => toggle(t.id)}>{pins.includes(t.id)? <><PinOff size={14}/>取消置顶</>:<><Pin size={14}/>置顶</>}</Choice>
@@ -39,7 +40,7 @@ export function Sidebar({ data, active, open, back, next, collapse, search, pref
     <header className="rail"><button className="icon" aria-label="收起侧边栏" onClick={collapse}><PanelLeft size={17}/></button>
       <span className="spacer"/><button className="icon" disabled={!back} aria-label="返回" onClick={back}><ChevronLeft size={17}/></button>
       <button className="icon" disabled={!next} aria-label="前进" onClick={next}><ChevronRight size={17}/></button></header>
-    <div className="brand"><Pi size={19} strokeWidth={2.4}/>Pi Workbench{data.demo && <small>离线演示</small>}</div>
+    <div className="brand"><Pi size={19} strokeWidth={2.4}/>Pi Workbench{data.demo ? <small>离线演示</small> : <small title={data.sync?.bridge==='connected'?'已连接本机 Pi Web 运行状态':'同步 Pi 会话文件'}>{data.sync?.bridge==='connected'?'Pi 已连接':'本机 Pi'}</small>}</div>
     <button className="row action" onClick={() => open({project:active.project})}><SquarePen/>新对话<kbd>⌘ N</kbd></button>
     <button className="row action" onClick={search}><Search/>搜索<kbd>⌘ K</kbd></button>
     <button className="row action" onClick={skills}><Folder size={16}/>技能与项目指令</button>
@@ -47,12 +48,13 @@ export function Sidebar({ data, active, open, back, next, collapse, search, pref
     <nav>
       {!!pinned.length && <><div className="section-label"><Pin size={12}/>置顶</div>{pinned.map(row)}</>}
       <div className="section-label">项目<span className="spacer"/>
+        {activeCount>0 && <button className="active-count" aria-pressed={running} onClick={()=>filter(!running)}>{activeCount} 运行中</button>}
         <Popup align="end" label="筛选会话" className={`icon ${running?'active':''}`} trigger={<ListFilter size={15}/>}>
           <Choice checked={!running} onPick={() => filter(false)}>所有会话</Choice>
           <Choice checked={running} onPick={() => filter(true)}>正在运行</Choice>
         </Popup>
       </div>
-      {running && !visible.length && <p className="empty">没有正在运行的会话</p>}
+      {running && !visible.length && <p className="empty">{data.sync?.bridge==='unavailable'?'未连接 Pi Web，无法确认外部运行状态':'没有正在运行的会话'}</p>}
       {data.projects.map(p => {
         const closed = folded.includes(p.id)
         const items = visible.filter(t => t.project===p.id && !pins.includes(t.id))

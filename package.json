@@ -1,6 +1,6 @@
 {
   "name": "pi-workbench",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -12,11 +12,14 @@
     "build": "tsc --noEmit && vite build apps/web",
     "start": "tsx apps/server/main.ts",
     "demo": "tsx apps/server/main.ts --demo",
-    "test": "vitest run",
+    "test": "vite build apps/web && vitest run",
+    "accept": "corepack pnpm check && corepack pnpm test && corepack pnpm audit --prod --audit-level high",
+    "accept:mac": "corepack pnpm accept && bash tests/accept-mac.sh",
     "check": "tsc --noEmit",
     "mac": "corepack pnpm build && bash apps/desktop/build.sh"
   },
   "dependencies": {
+    "@earendil-works/pi-ai": "1.12.0",
     "@earendil-works/pi-coding-agent": "1.12.0",
     "@fastify/websocket": "^11.2.0",
     "@radix-ui/react-dialog": "^1.3.7",

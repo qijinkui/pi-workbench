@@ -1,9 +1,9 @@
 import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ArrowRight, Check, ChevronDown, FileDiff, Files as FileIcon, Folder, Laptop, MessageSquare, Moon, PanelLeft, PanelRight, Search, SquarePen, SquareTerminal, Sun, Trash2 } from 'lucide-react'
+import { ArrowRight, Check, ChevronDown, FileDiff, Files as FileIcon, Folder, Laptop, MessageSquare, Moon, PanelLeft, PanelRight, RefreshCw, Search, SquarePen, SquareTerminal, Sun, Trash2 } from 'lucide-react'
 import type { Snapshot } from '../../../packages/protocol'
 import { api, bootstrap, usePreference, useSessionValue, useWorkspace } from './state'
-import { useNavigation, type Location } from './navigation'
+import { selection, useNavigation, type Location } from './navigation'
 import type { Position } from './Conversation'
 import { Composer } from './Composer'
 import { Sidebar } from './Sidebar'
@@ -25,10 +25,18 @@ const picker=(window as Window & {webkit?:{messageHandlers?:{openWorkspace?:{pos
 /** 工作台视图仅协调面板、导航及当前快照。未匹配的旧响应不会参与消息或审批渲染。 */
 function App({initial}:{initial:Snapshot}) {
   const navigation=useNavigation(initial)
-  const {target,nav,drafts,draft,key,choices,edit,problem,warn,pending}=navigation
+  const {target,nav,drafts,draft,key,choices,problem,warn,pending}=navigation
   const id=target.id
   const {snapshot,error,connected,refresh}=useWorkspace(id,initial)
   const [hidden,hide]=useState(mobile)
+  const [syncing,setSyncing]=useState(false)
+  /** 只重读会话与模型；保留草稿、选择、审批与当前轮次，不触发重新发送。 */
+  async function sync() {
+    if (syncing) return
+    setSyncing(true)
+    try {await api('refresh',{});refresh()} catch {warn('无法同步 Pi，请检查本地服务。')}
+    finally {setSyncing(false)}
+  }
   const [width,resize]=usePreference<number|null>('width',null)
   const [theme,chooseTheme]=usePreference<keyof typeof themes>('theme','system')
   const [panel,panelTo]=useState<'review'|'files'>()
@@ -39,10 +47,18 @@ function App({initial}:{initial:Snapshot}) {
   const positions=useRef(new Map<string,Position>()).current
   const project=snapshot.projects.find(p=>p.id===target.project)!
   const current=snapshot.selected?.id===id ? snapshot.selected : undefined
+  const selected=selection({...snapshot,selected:current},draft?.choice??choices[key])
+  const stale=!!draft && draft.revision!==current?.revision
+  function edit(text:string) {
+    // 切换中侧栏技能或文件面板仍可能可见。只有收到目标快照后，才知道该草稿应绑定哪个版本和模型。
+    if (id && !current) {warn('请等待会话加载后再插入内容。');return}
+    navigation.edit(text,selected,current?.revision)
+  }
   const threads=snapshot.threads.map(t=>aliases[t.id]?{...t,title:aliases[t.id]}:t)
   const terminal=threads.find(t=>t.project===project.id && t.terminal)
   const inTerminal=!!id && id===terminal?.id
   const title=id?threads.find(t=>t.id===id)?.title:'新对话'
+  const removed=id && !threads.some(t=>t.id===id) && !pending
   const matches=threads.filter(t=>t.title.toLowerCase().includes(query.trim().toLowerCase()))
   const projectName=(key:string)=>snapshot.projects.find(p=>p.id===key)?.name
   function dismiss() {
@@ -106,10 +122,12 @@ function App({initial}:{initial:Snapshot}) {
         <span className="spacer"/>
         {picker && <button className="chip open-project" title="打开项目 ⌘O" onClick={()=>picker.postMessage('choose')}><Folder size={15}/>打开项目</button>}
         {!connected && <small className="muted">正在重连…</small>}
+        {snapshot.sync && <button className="icon" title="同步 Pi 会话与模型" aria-label="同步 Pi 会话与模型" disabled={syncing} onClick={sync}><RefreshCw size={16} className={syncing?'spin':''}/></button>}
         {terminal && <button className={`icon ${inTerminal?'active':''}`} aria-label="本地终端" title="本地终端" onClick={()=>{if(!inTerminal)open(terminal)}}><SquareTerminal size={17}/></button>}
-        <button className={`icon ${panel==='files'?'active':''}`} aria-label="项目文件" aria-pressed={panel==='files'} title="项目文件" onClick={()=>panelTo(panel==='files'?undefined:'files')}><FileIcon size={17}/></button>
-        <button className={`icon ${panel==='review'?'active':''}`} aria-label="查看变更" aria-pressed={panel==='review'} title="查看变更" onClick={()=>panelTo(panel==='review'?undefined:'review')}><PanelRight size={17}/></button>
+        {!project.discovered && <><button className={`icon ${panel==='files'?'active':''}`} aria-label="项目文件" aria-pressed={panel==='files'} title="项目文件" onClick={()=>panelTo(panel==='files'?undefined:'files')}><FileIcon size={17}/></button>
+        <button className={`icon ${panel==='review'?'active':''}`} aria-label="查看变更" aria-pressed={panel==='review'} title="查看变更" onClick={()=>panelTo(panel==='review'?undefined:'review')}><PanelRight size={17}/></button></>}
       </header>
+      {snapshot.sync?.warning && <div className="sync-progress" role="status">{snapshot.sync.warning}</div>}
       {!!(problem||error) && <div role="alert" className="banner">{problem||error}<button disabled={pending} onClick={()=>{warn('');void navigation.reconcile();refresh()}}>{draft?.attempted?'核对回执':'刷新'}</button></div>}
       <div className={`stage ${!id?'welcome':''}`}>
         {!id ? <div className="heading">
@@ -119,15 +137,19 @@ function App({initial}:{initial:Snapshot}) {
           </Popup>
         </div> : current?.terminal ? <Terminal key={current.id} thread={current} refresh={refresh} stop={stop}/> : current ? <Suspense key={`conversation:${id}`} fallback={<div className="startup">正在载入…</div>}>
           <Conversation thread={current} positions={positions}/>
-        </Suspense> : <div className="startup">{error?'无法打开会话':'正在载入…'}</div>}
+        </Suspense> : <div className="startup column missing-source">{error?'无法打开会话':removed?'会话已移除或暂时不可读。':'正在载入…'}
+          {(removed||error) && draft && <><small>草稿仍然保留，可选择并拷贝全文。</small><textarea aria-label="保留的草稿" readOnly value={draft.text}/></>}
+        </div>}
         {current?.approval && <Approval key={current.approval.id} thread={current} refresh={refresh} demo={snapshot.demo}/>}
         {/* 线程与输入使用不同 key；重新挂载时只恢复模型和草稿，绝不静默恢复授权。 */}
-        {(!id||current) && !current?.terminal && <Composer key={`composer:${key}`} initial={choices[key]??(current?.model?{model:current.model,level:current.level??'medium'}:undefined)}
+        {stale && current?.revision && <div className="banner stale" role="alert">来源已更新，请先核对最新消息。<button disabled={pending} onClick={()=>navigation.confirm(current.revision!)}>确认使用新上下文</button></div>}
+        {(!id||current) && !current?.terminal && <Composer key={`composer:${key}`} selected={selected} stale={stale} choose={navigation.choose} revision={current?.revision}
           data={snapshot} project={project} id={id} phase={current?.phase} runId={current?.runId} queued={current?.queued} currentAccess={current?.access} pending={pending}
           text={draft?.text??''} edit={edit} send={input=>navigation.send(input,refresh)} stop={stop} change={newChat} files={()=>panelTo('files')} skills={showSkills}/>}
         {!id && <div className="shortcuts column">
           <button onClick={beginSearch}><MessageSquare size={15}/>继续之前的对话<ArrowRight size={14}/></button>
-          <button onClick={()=>panelTo('review')}><FileDiff size={15}/>审查工作区变更<ArrowRight size={14}/></button>
+          {project.discovered ? picker ? <button onClick={()=>picker.postMessage('choose')}><Folder size={15}/>打开可信项目并启用编码工具<ArrowRight size={14}/></button> : <small>使用 --workspace 与 --tools 打开可信项目以启用编码。</small> :
+            <button onClick={()=>panelTo('review')}><FileDiff size={15}/>审查工作区变更<ArrowRight size={14}/></button>}
         </div>}
       </div>
     </main>
@@ -160,6 +182,8 @@ function App({initial}:{initial:Snapshot}) {
         return <button aria-pressed={theme===k} className={theme===k?'active':''} key={k} onClick={()=>chooseTheme(k)}><Icon size={16}/>{label}{theme===k && <Check size={13}/>}</button>
       })}</div>
       <h3>工作区</h3><p className="muted">{snapshot.demo?'离线演示使用合成数据，不读写本机项目。':'连接到本地 Pi。首次续聊派生新记录，不改写来源文件。'}</p>
+      {snapshot.sync && <><h3>Pi 同步</h3><p className="muted">{snapshot.sync.scope==='all'?'自动发现 · 仅对话':'限定工作区'} · {threads.filter(t=>!t.terminal).length} 个会话 · {snapshot.models.length} 个模型<br/>
+        {snapshot.sync.bridge==='connected'?`Pi Web 已连接 · ${threads.filter(t=>t.external).length} 个外部活跃会话${snapshot.sync.unmatched?` · ${snapshot.sync.unmatched} 个尚未匹配文件`:''}`:snapshot.sync.bridge==='off'?'未启用 Pi Web 状态读取':'Pi Web 不可用，仅同步文件，外部运行状态未知'}。只跟随已保存消息，外部审批和停止请回原窗口。</p></>}
       <button className="secondary" onClick={()=>resize(null)}>恢复默认侧边栏宽度</button>
     </Modal>}
   </div>

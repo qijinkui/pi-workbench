@@ -5,7 +5,9 @@ import WebKit
 /// 页面不能提交路径、传递启动参数、读取凭证或把窗口导航到另一个供应商页面。
 @main @MainActor
 final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
-    private let smoke = CommandLine.arguments.contains("--smoke-test")
+    private let offline = CommandLine.arguments.contains("--smoke-test")
+    private let fixture = CommandLine.arguments.contains("--fixture-test")
+    private var smoke: Bool { offline || fixture || CommandLine.arguments.contains("--check-live") }
     private var window: NSWindow!
     private var view: WKWebView?
     private var child: Process?
@@ -17,8 +19,10 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
     private var ready = Data()
     private let status = NSTextField(labelWithString: "正在启动 Pi Workbench…")
 
-    /// 自检只运行离线演示且不展示、激活窗口；结果码由真实 WebKit 收到完整回复和子进程回收共同决定。
+    /// 自检不展示或激活窗口；真实配置检查只读取数量。发送测试仅限演示或显式隔离的本地夹具。
     static func main() {
+        // 自检模式互斥，尤其不能把 --check-live 与任何会发送消息的夹具混用。
+        guard CommandLine.arguments.filter({ ["--smoke-test", "--fixture-test", "--check-live"].contains($0) }).count <= 1 else { exit(1) }
         let app = NSApplication.shared
         let delegate = Workbench()
         app.delegate = delegate
@@ -44,7 +48,15 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
             // WebKit 即使没有对外展示也需要实际的内容视图尺寸。
             DispatchQueue.main.asyncAfter(deadline: .now() + 28) { [weak self] in self?.finishSmoke(false) }
         }
-        start(["--demo"])
+        // 普通启动不传 --demo，直接发现本机 Pi。自动发现与项目工具授权由后端互斥校验。
+        if fixture {
+            let env = ProcessInfo.processInfo.environment
+            guard let home = env["HOME"], URL(fileURLWithPath: home).lastPathComponent.hasPrefix("pw-install-"),
+                  env["PI_CODING_AGENT_DIR"] == home + "/agent", env["PI_CODING_AGENT_SESSION_DIR"] == nil,
+                  let nonce = env["PW_FIXTURE_ID"], UUID(uuidString: nonce) != nil,
+                  let port = env["PW_FIXTURE_PORT"], let number = UInt16(port), number > 0, !offline else { exit(1) }
+            start(["--pi-web-port", port])
+        } else { start(offline ? ["--demo"] : []) }
     }
 
     private func configureMenu() {
@@ -59,6 +71,7 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         app.addItem(withTitle: "退出 Pi Workbench", action: #selector(NSApp.terminate(_:)), keyEquivalent: "q")
         let file = menu("文件")
         file.addItem(withTitle: "打开项目…", action: #selector(choose), keyEquivalent: "o").target = self
+        file.addItem(withTitle: "全部 Pi 会话", action: #selector(allSessions), keyEquivalent: "").target = self
         file.addItem(withTitle: "离线演示", action: #selector(demo), keyEquivalent: "").target = self
         file.addItem(withTitle: "重新载入", action: #selector(refresh), keyEquivalent: "r").target = self
         file.addItem(withTitle: "关闭", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -79,6 +92,7 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
                      ("--resources", "加载技能及项目指令，内容可发给模型"), ("--worktrees", "包含这些仓库的全部已检出工作树"),
                      ("--terminal", "启用本地终端（逐次审批，非交互 Bash）")]
         let boxes = flags.map { NSButton(checkboxWithTitle: $0.1, target: nil, action: nil) }
+        boxes.first?.state = .on
         let stack = NSStackView(views: boxes); stack.orientation = .vertical; stack.alignment = .leading
         stack.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
         stack.frame.size = stack.fittingSize; panel.accessoryView = stack; panel.isAccessoryViewDisclosed = true
@@ -88,6 +102,7 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
             self?.replace(panel.urls.flatMap { ["--workspace", $0.path] } + options)
         }
     }
+    @objc private func allSessions() { replace([]) }
     @objc private func demo() { replace(["--demo"]) }
     @objc private func refresh() { view?.reload() }
 
@@ -196,9 +211,57 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         if webView === view { webView.reload() }
     }
 
-    /// 真实 WebKit 自测：输入合成消息并等待完整回复、审批入口和停止状态复位，不把 HTTP 成功当作界面成功。
+    /// 只读实机检查不展开私有会话，也不读取输入值。夹具必须匹配本次随机模型 ID 和合成历史，
+    /// 在真实 WebKit 中选择不同模型、发送、核对派生与回复。任何失败均由超时或退出码报告。
     private func probe(_ web: WKWebView) {
-        let code = """
+        let code: String
+        if fixture {
+            let nonce = ProcessInfo.processInfo.environment["PW_FIXTURE_ID"]!
+            code = """
+            (()=>{const q=s=>document.querySelector(s), input=q('#prompt'), model=q('.model');
+            if(document.cookie.includes('pw_session='))return 'unsafe';
+            const long='取回长草稿'.repeat(320), saved=q('.missing-source textarea');
+            if(window.pwStage===12)return saved?.readOnly&&saved.value===long&&!q('.send')?'ok':'waiting';
+            if(!input||!model||!q('.open-project')||!q('.brand')?.innerText.includes('Pi 已连接'))return 'loading';
+            const type=text=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,text);
+              input.dispatchEvent(new Event('input',{bubbles:true}))};
+            const send=q('.send'),stale=q('.stale button'),revoked=q('.composer-wrap .notice')?.innerText.includes('原模型不可用');
+            if(!window.pwStage&&model.title==='fixture/offline'){
+              window.pwStage=1;type('默认模型草稿');return 'typed'}
+            if(window.pwStage===1&&input.value==='默认模型草稿'&&!send.disabled){
+              const t=q('.thread-link');if(t?.title!=='reply-to-bundle'||!q('.live'))return 'loading';
+              window.pwStage=2;t.click();return 'open'}
+            if(window.pwStage===2&&q('.source-note')&&q('.answer')?.innerText.includes('bundle-response')){
+              window.pwStage=3;type('桌面派生验证');return 'typed'}
+            if(window.pwStage===3&&input.value==='桌面派生验证'&&!send.disabled){
+              window.pwStage=4;return 'fixture-update'}
+            if(window.pwStage===4&&stale&&revoked&&send.disabled&&q('article')?.innerText.includes('外部追加')){
+              window.pwStage=5;q('[aria-label="返回"]').click();return 'back'}
+            if(window.pwStage===5&&input.value==='默认模型草稿'&&revoked&&send.disabled){
+              window.pwStage=6;q('[aria-label="前进"]').click();return 'forward'}
+            if(window.pwStage===6&&input.value==='桌面派生验证'&&stale&&send.disabled){
+              window.pwStage=7;model.click();return 'picker'}
+            if(window.pwStage===7){const option=q('[data-model="fixture/\(nonce)"]');if(!option)return 'waiting';
+              window.pwStage=8;option.click();return 'select'}
+            if(window.pwStage===8&&model.title==='fixture/\(nonce)'&&stale&&send.disabled){
+              window.pwStage=9;stale.click();return 'confirmed'}
+            if(window.pwStage===9&&input.value==='桌面派生验证'&&!send.disabled&&model.title==='fixture/\(nonce)'){
+              window.pwStage=10;send.click();return 'sent'}
+            if(window.pwStage===10&&!q('.source-note')&&q('article')?.innerText.includes('fork-response')&&
+              document.querySelectorAll('.thread-link').length===2&&q('[aria-label="发送"]')){
+              window.pwStage=11;q('[aria-label="返回"]').click();return 'back'}
+            if(window.pwStage===11&&q('.source-note')&&input.value===''){type(long);window.pwStage=12;return 'fixture-remove'}
+            return 'waiting'})()
+            """
+        } else if !offline {
+            code = """
+            (()=>{const q=s=>document.querySelector(s);if(document.cookie.includes('pw_session='))return 'unsafe';
+            if(!q('#prompt')||!q('.open-project')||!q('[aria-label="同步 Pi 会话与模型"]'))return 'loading';
+            if(!q('.model-list')){if(!window.pwRead){window.pwRead=true;q('.model')?.click()}return 'waiting'}
+            return ['counts','.folder','.thread-link','.live','[data-model]'].map(s=>s==='counts'?s:document.querySelectorAll(s).length).join(':')})()
+            """
+        } else {
+        code = """
         (()=>{const q=s=>document.querySelector(s), input=q('#prompt');
         if(!input || !q('.open-project') || !q('.brand')?.innerText.includes('离线演示'))return 'loading';
         if(document.cookie.includes('pw_session='))return 'unsafe';
@@ -208,9 +271,17 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         if(!window.pwSent && input.value==='desktop-smoke' && !q('.send').disabled){window.pwSent=true;q('.send').click();return 'sent'}
         return q('.question')?.innerText==='desktop-smoke' && q('.answer')?.innerText.includes('启动真实 Pi 服务') && q('.permission') && q('[aria-label="发送"]')?'ok':'waiting'})()
         """
+        }
         web.evaluateJavaScript(code) { [weak self, weak web] value, error in
             guard let self, let web, self.view === web else { return }
             if error != nil || value as? String == "unsafe" { self.finishSmoke(false); return }
+            // 仅向隔离测试父进程输出固定阶段标记。由它改写合成配置或移走来源，产品没有测试写接口。
+            if self.fixture, let stage = value as? String, ["fixture-update", "fixture-remove"].contains(stage) {
+                print(stage); fflush(stdout)
+            }
+            if let counts = value as? String, counts.range(of: "^counts:[0-9]+:[0-9]+:[0-9]+:[0-9]+$", options: .regularExpression) != nil {
+                print(counts); self.finishSmoke(true); return
+            }
             if value as? String == "ok" { self.finishSmoke(true); return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self, weak web] in
                 guard let self, let web, self.view === web else { return }
