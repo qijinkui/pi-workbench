@@ -1,6 +1,7 @@
 import { setTimeout as pause } from 'node:timers/promises'
 import type { Message } from '../../packages/protocol'
 import { UserError, type Driver } from './workbench'
+import { PreferenceStore, enabledModels } from './preferences'
 
 const files: Record<string, Record<string,string>> = {
   atlas: { 'src/CommandMenu.tsx': `function onKeyDown(event: KeyboardEvent) {
@@ -23,22 +24,38 @@ const samples = [
 
 /** 固定的合成数据只用于 UI 验收，永不接触真实账户、文件、命令和模型。 */
 export function demoDriver(): Driver {
+  const store=new PreferenceStore()
+  const catalog=['GPT-5.4', 'GPT-5.3-Codex'].map(name=>({id:name,name,provider:'Demo'}))
   return {
     demo: true, coding: true,
+    management:{
+      read:()=>({...store.read(),catalog,skills:[]}),
+      save:(_,revision,config)=>store.save(revision,config,catalog,[]),
+      async probe(){throw new UserError('演示模式禁止连接 MCP',403)},
+    },
+    async refresh(force){
+      if (!force) return false
+      const {config}=store.read()
+      this.models=enabledModels(catalog,config);this.defaultModel=config.defaultModel
+      return true
+    },
     async files(id) { return Object.keys(files[id]) },
     async preview(id,path) {
       if (!Object.hasOwn(files[id],path)) throw new UserError('没有该文件',404)
       return files[id][path]
     },
     projects: [{ id: 'atlas', name: 'atlas', branch: 'main' }, { id: 'notes', name: 'notebook', branch: 'feat/export' }],
-    models: ['GPT-5.4', 'GPT-5.3-Codex'].map(name => ({ id: name, name, provider: 'Demo' })),
+    models: catalog,
     history: samples.map(([project,title], n) => ({ project, id: String(n), title, phase: 'done', updated: Date.now() - [5,38,134,420,1500][n]*60000 })),
     load(id) {
       const [, , question, answer] = samples[Number(id)]
       const steps: Message[] = id === '0' ? ['Read · CommandMenu.tsx', 'Edit · CommandMenu.tsx', 'Run · pnpm test'].map(text => ({ role: 'tool', text })) : []
-      return [{ role: 'user', text: question }, ...steps, { role: 'assistant', text: answer }]
+      const metrics=steps.length?{messages:3,calls:3,cost:0.0321,totalCost:0.0425,durationMs:18000,input:2531,output:457,cacheRead:1024,cacheWrite:0,span:3,answer:true}:undefined
+      return [{ role: 'user', text: question }, ...steps, { role: 'assistant', text: answer,metrics }]
     },
-    async run({ signal, append, input, approve }) {
+    async run({ signal, append, input, approve, onSteer, steered, measure }) {
+      let pending=false
+      onSteer?.(async()=>{pending=true})
       if (input.access==='coding') {
         const ok = await approve?.('演示 · read',JSON.stringify({path:'README.md'},null,2),signal)
         append('tool',ok ? '演示已允许 · README.md' : '演示已拒绝 · README.md')
@@ -48,6 +65,9 @@ export function demoDriver(): Driver {
         await pause(80, undefined, { signal })
         append('assistant', chunk)
       }
+      onSteer?.(undefined)
+      measure?.({role:'assistant',content:reply})
+      if (pending) {steered?.();append('assistant','已收到引导（离线演示）。');measure?.({role:'assistant',content:'已收到引导'})}
     },
     async review(project) {
       return project === 'atlas' ? {

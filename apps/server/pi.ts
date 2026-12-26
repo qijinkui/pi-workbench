@@ -3,10 +3,13 @@ import { basename, dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 import {
   createAgentSession, createExtensionRuntime, ModelRuntime,
-  getAgentDir, loadProjectContextFiles, loadSkills, SessionManager, SettingsManager, type ResourceLoader, type Skill,
+  getAgentDir, loadProjectContextFiles, SessionManager, SettingsManager, type ResourceLoader, type Skill,
 } from '@earendil-works/pi-coding-agent'
 import type { Project } from '../../packages/protocol'
 import { Catalog } from './catalog'
+import { installedSkills, management, resolveInput } from './management'
+import { enabledModels, PreferenceStore } from './preferences'
+import { mcpTools } from './mcp'
 import { opaque, SessionIndex } from './sessions'
 import { branch, review, worktrees } from './git'
 import { preview, trackedFiles } from './files'
@@ -19,10 +22,7 @@ interface Resources { skills: Skill[]; agentsFiles: Array<{path:string; content:
 /** 仅显式受信时读取 Pi 指令和技能；不加载项目脚本、包或第三方扩展。 */
 function resourcesFor(cwd: string, enabled?: boolean): Resources {
   if (!enabled) return {skills:[],agentsFiles:[]}
-  const agentDir = getAgentDir()
-  const {skills} = loadSkills({ cwd,agentDir,includeDefaults:false,
-    skillPaths:[join(agentDir,'skills'),join(cwd,'.pi','skills'),join(cwd,'.agents','skills')] })
-  return {skills,agentsFiles:loadProjectContextFiles({cwd,agentDir})}
+  return {skills:installedSkills(cwd),agentsFiles:loadProjectContextFiles({cwd,agentDir:getAgentDir()})}
 }
 
 /**
@@ -64,6 +64,7 @@ export async function piDriver(paths: string[], coding: boolean, historyEnabled:
   const byProject = new Map<string,string>()
   const projects: Project[] = []
   const catalog=new Catalog()
+  const store=new PreferenceStore(join(getAgentDir(),'workbench.json'))
   const index=new SessionIndex(roots,options.piWebPort??0)
   let storage:string|undefined
   const owned=new Set<string>()
@@ -95,9 +96,14 @@ export async function piDriver(paths: string[], coding: boolean, historyEnabled:
     byProject.set(id,cwd)
     projects.push({id,name:same.length?`${base} · ${id.slice(0,6)}`:base,branch:null,discovered:true})
   }
+  const resourceDir=(project:string)=>options.resources?trusted(project):undefined
   let fingerprint=''
   const driver:Driver={
     projects, models:[], history:[], coding, demo: false,
+    management:management(store,()=>catalog.models,resourceDir,project=>{
+      if (!coding) throw new UserError('请在可信项目启用编码工具后测试 MCP',403)
+      return trusted(project)
+    }),
     async refresh(force,signal) {
       // 配置与目录按同一代发布；切换 sessionDir 只影响新建与派生，已开始的本地任务继续使用原会话管理器。
       await catalog.refresh(force,signal)
@@ -109,11 +115,24 @@ export async function piDriver(paths: string[], coding: boolean, historyEnabled:
         if (!projects.length) discover(homedir())
       }
       const sync={...index.sync,warning:[index.sync.warning,catalog.warning].filter(Boolean).join(' ')||undefined}
-      const defaultModel=catalog.preferred(index.history)
-      const next=JSON.stringify([projects,catalog.models,index.history,sync,defaultModel])
+      let models:Driver['models']=[],defaultModel:string|undefined,revision=''
+      try {
+        const state=store.read(),config=state.config
+        revision=state.revision
+        models=enabledModels(catalog.models,config)
+        // 已指定的默认项失效时保留其 ID，由输入框禁发，不能换供应商。
+        defaultModel=config.defaultModel??catalog.preferred(index.history,models)
+        if (options.resources && force) for (const p of projects) {
+          const context=resourcesFor(trusted(p.id),true)
+          resources.set(p.id,context)
+          p.skills=context.skills.map(({name,description})=>({name,description:description.slice(0,240)}))
+          p.instructions=!!context.agentsFiles.length
+        }
+      } catch {sync.warning='工作台配置读取失败，请检查 workbench.json 与已授权资源。';models=[]}
+      const next=JSON.stringify([projects,models,index.history,sync,defaultModel,revision])
       if (next===fingerprint) return false
       fingerprint=next
-      Object.assign(driver,{sync,models:catalog.models,history:index.history,defaultModel})
+      Object.assign(driver,{sync,models,history:index.history,defaultModel})
       return true
     },
     command: options.terminal ? turn=>localCommand(trusted(turn.input.project),turn) : undefined,
@@ -135,6 +154,10 @@ export async function piDriver(paths: string[], coding: boolean, historyEnabled:
         const model=available.find(m=>m.id===selected.name && m.provider===selected.provider)
         signal.throwIfAborted()
         if (!model || modelRuntime.getError()) throw new UserError('所选模型已不可用，请刷新后重新选择')
+        const {config}=store.read()
+        if (config.disabledModels.includes(selected.id)) throw new UserError('模型已停用，请重新选择')
+        const context=resources.get(input.project)
+        const resolved=resolveInput(input.text,resourceDir(input.project),config,context?.skills??[])
         let manager = managers.get(id)
         if (!manager) {
           const origin=turn.source ?? (id.startsWith('pi:')?{id,revision:input.revision}:undefined)
@@ -144,20 +167,37 @@ export async function piDriver(paths: string[], coding: boolean, historyEnabled:
         }
         const previous=manager.getBranch().findLast(e=>e.type==='model_change')
         const continuing=manager.getEntries().length>0
-        const customTools = coding && input.access==='coding' ? guardedTools(trusted(input.project),turn) : []
+        const customTools = coding && input.access==='coding' ? [...guardedTools(trusted(input.project),turn),...mcpTools(cwd,turn,store)] : []
         const tools = customTools.map(tool=>tool.name)
         const { session } = await createAgentSession({
-          cwd, model, modelRuntime, sessionManager: manager, resourceLoader: isolatedResources(resources.get(input.project)??{skills:[],agentsFiles:[]}),
+          cwd, model, modelRuntime, sessionManager: manager, resourceLoader: isolatedResources({skills:resolved.skills,agentsFiles:context?.agentsFiles??[]}),
           settingsManager: SettingsManager.inMemory({ retry: { enabled: false } }),
           thinkingLevel: continuing?undefined:input.level, tools, customTools,
         })
         // 先绑定订阅再发消息；初始化期间也可能已收到停止。prompt 完成或抛错后都要解绑。
         let aborting: Promise<void> | undefined
-        const cancel = () => { aborting = session.abort().catch(() => { session.dispose() }) }
+        const cancel = () => { session.clearQueue();aborting = session.abort().catch(() => { session.dispose() }) }
         let failed = false, truncated = false
         let streamed = false
+        // 只有首次用户消息已经进入当前 SDK 轮次才开放 Steer。它不更换模型、工具或审批器。
+        // 以用户消息事件而非队列长度确认交付；指令只允许普通正文，不运行可展开的技能或模板。
+        let initial=true
         const detach = session.subscribe(e => {
-          if (e.type === 'message_start') streamed = false
+          if (e.type === 'message_start') {
+            streamed=false
+            if (e.message.role==='user') {
+              if (initial) {
+                initial=false
+                turn.onSteer?.(async text=>{
+                  if (!session.isStreaming || signal.aborted || store.read().config.disabledModels.includes(input.model)) throw new UserError('当前轮次不可引导',409)
+                  await session.steer(text)
+                })
+              } else turn.steered?.()
+            }
+          }
+          if (e.type==='message_end') turn.measure?.(e.message)
+          // 自动压缩不是模型正文，也没有工具块，单独归入当前段已知用量，不增加消息数。
+          if (e.type==='compaction_end' && e.result?.usage) turn.measure?.({role:'compaction',usage:e.result.usage})
           if (e.type === 'message_update' && e.assistantMessageEvent.type === 'text_delta') {
             streamed = true
             append('assistant', e.assistantMessageEvent.delta)
@@ -190,11 +230,13 @@ export async function piDriver(paths: string[], coding: boolean, historyEnabled:
           if (actual.length !== tools.length || actual.some(n=>!tools.includes(n))) throw new UserError('工具列表与本轮授权不匹配')
           if (session.model?.id !== model.id || session.model.provider !== model.provider) throw new UserError('会话模型与所选模型不符，已取消发送')
           signal.addEventListener('abort', cancel, { once: true })
-          await session.prompt(input.text)
+          await session.prompt(resolved.text)
           if (truncated) throw new UserError('回复达到模型输出上限，内容已截断。请确认上下文后再继续。')
           if (failed) throw new UserError('模型请求未完成。请检查 Pi 的供应商授权与网络。')
         } finally {
+          turn.onSteer?.(undefined)
           signal.removeEventListener('abort', cancel)
+          session.clearQueue()
           await aborting
           detach()
           session.dispose()

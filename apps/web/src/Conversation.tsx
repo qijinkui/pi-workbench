@@ -2,8 +2,9 @@ import { memo, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowDown, ChevronRight, LoaderCircle, Wrench } from 'lucide-react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { busy, type Page, type Thread } from '../../../packages/protocol'
+import { busy, type Page, type Thread, type Message } from '../../../packages/protocol'
 import { api } from './state'
+import { Usage, summary } from './Usage'
 
 /** 只渲染普通 Markdown。禁止 HTML 和自动远程图片加载，链接仅允许显式访问 HTTP(S)。 */
 const Answer = memo(function Answer({ text }: { text: string }) {
@@ -14,14 +15,40 @@ const Answer = memo(function Answer({ text }: { text: string }) {
 })
 
 /** 按首次调用聚合连续工具，保留回答与调用的实际顺序。 */
-function groupTools(thread: Page) {
+function Rows({messages}:{messages:Message[]}) {
   const items: { role: string; lines: string[] }[] = []
-  for (const { role, text } of thread.messages) {
+  for (const { role, text } of messages) {
     const previous = items.at(-1)
     if (role === 'tool' && previous?.role === 'tool') previous.lines.push(text)
     else items.push({ role, lines: [text] })
   }
-  return items
+  return <>{items.map(({role,lines},i)=>{
+    if (role==='user') return <div className="question" key={i}>{lines[0]}</div>
+    if (role==='tool') return <details className="tools" key={i}><summary><Wrench size={14}/>工具调用 · {lines.length}<ChevronRight size={13}/></summary>{lines.map((line,k)=><div key={k}>{line}</div>)}</details>
+    if (role==='notice') return <p className="notice" key={i}>{lines[0]}</p>
+    return <Answer text={lines[0]} key={i}/>
+  })}</>
+}
+
+/** 先依照服务端原始行跨度分段，再聚合工具。跨页时只收起当前页的过程，不吞掉错误、待取回输入或最终回答。 */
+function Timeline({page,live}:{page:Page;live:boolean}) {
+  let start=0
+  const rows=[]
+  const messages=page.messages
+  for (const [i,message] of messages.entries()) {
+    const m=message.metrics
+    if (!m || (live && i===messages.length-1)) continue
+    const end=i+Number(!m.answer),from=Math.max(start,end-m.span)
+    const process=messages.slice(from,end)
+    const alerts=process.filter(line=>line.role==='notice')
+    rows.push(<Rows key={`leading:${page.offset+i}`} messages={messages.slice(start,from)}/>,
+      <details className="process" key={`meter:${page.offset+i}`}><summary><ChevronRight size={14}/>{summary(m)}</summary>
+        <Usage data={m}/>{end-m.span<0 && <small>前面的过程见上一页</small>}
+        <Rows messages={process.filter(line=>line.role!=='notice')}/></details>,
+      <Rows key={`end:${page.offset+i}`} messages={[...alerts,...(m.answer?[message]:[])]}/>)
+    start=i+1
+  }
+  return <>{rows}<Rows messages={messages.slice(start)}/></>
 }
 
 /** 线程切走时只保存绝对页尾与页内像素位置，不在浏览器缓存其他线程的消息正文。 */
@@ -102,12 +129,7 @@ export function Conversation({ thread, positions }: { thread: Thread; positions:
             <button onClick={()=>read()}>最新</button></>}
           {error && <small>{error}</small>}
         </div>}
-        {groupTools(visible).map(({role, lines}, i) => {
-          if (role === 'user') return <div className="question" key={i}>{lines[0]}</div>
-          if (role === 'tool') return <details className="tools" key={i}><summary><Wrench size={14}/>工具调用 · {lines.length}<ChevronRight size={13}/></summary>{lines.map((line,k) => <div key={k}>{line}</div>)}</details>
-          if (role === 'notice') return <p className="notice" key={i}>{lines[0]}</p>
-          return <Answer text={lines[0]} key={i}/>
-        })}
+        <Timeline page={visible} live={!page && !!thread.external}/>
         {!page && thread.external && <div className="activity"><LoaderCircle size={15} className="spin"/>{thread.external==='waiting'?'Pi Web 等待输入':thread.external==='subagents'?'Pi Web 子代理运行中':'Pi Web 运行中'} · 跟随已保存消息，操作请回原窗口</div>}
         {!page && !thread.waiting && busy(thread.phase) && <div className="activity"><LoaderCircle className="spin" size={15}/>{thread.phase === 'stopping' ? '正在停止…' : '正在处理…'}</div>}
         {!page && thread.phase === 'stopped' && <div className="activity">已停止</div>}

@@ -1,7 +1,7 @@
 import Fastify from 'fastify'
 import websocket from '@fastify/websocket'
 import { readFile, readdir } from 'node:fs/promises'
-import type { Prompt } from '../../packages/protocol'
+import type { Preferences, Prompt } from '../../packages/protocol'
 import { Workbench, UserError, type Driver } from './workbench'
 
 /**
@@ -31,7 +31,7 @@ export async function server(driver: Driver, serveUI = true, desktopTicket?: str
       return reply.code(403).send({ error: '仅允许本机工作台请求' })
     }
     reply.headers({ 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin',
-      'content-security-policy': `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'` })
+      'content-security-policy': `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src https:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'` })
   })
   app.setErrorHandler((error, _req, reply) => {
     if (error instanceof UserError) return reply.code(error.status).send({ error: error.message })
@@ -65,6 +65,23 @@ export async function server(driver: Driver, serveUI = true, desktopTicket?: str
   })
   app.get('/events', { websocket: true }, socket => { socket.on('error', () => socket.terminate()) })
   app.get<{Querystring: { thread?: string }}>('/api/state', req => bench.snapshot(req.query.thread))
+  // 管理接口只针对当前实例和已登记项目。连接测试要求显式二次确认，绑定持久配置版本，禁止临时传入命令。
+  function settings(project:string) {
+    if (!driver.management || !driver.projects.some(p=>p.id===project)) throw new UserError('管理功能不可用',404)
+    return driver.management
+  }
+  type Scope={Params:{project:string}}
+  app.get<Scope>('/api/settings/:project',req=>settings(req.params.project).read(req.params.project))
+  app.post<Scope & {Body:{revision:string;config:Preferences}}>('/api/settings/:project',async req=>{
+    const {project}=req.params,manager=settings(project)
+    manager.save(project,req.body?.revision,req.body?.config)
+    await bench.refresh(true)
+    return manager.read(project)
+  })
+  app.post<Scope & {Body:{revision:string;name:string;confirm:boolean}}>('/api/mcp/:project',async req=>{
+    if (req.body?.confirm!==true) throw new UserError('需要确认测试目标',403)
+    return bench.testServer(req.params.project,req.body.revision,req.body.name)
+  })
   // 刷新只重新读取本机状态，不能由请求提供路径、Pi Web 主机或端口。
   app.post('/api/refresh',async (_req,reply)=>{await bench.refresh(true);return reply.code(204).send()})
   app.get<{ Params: {id: string}; Querystring: {before?: string;from?: string;revision?:string} }>('/api/history/:id', req => {

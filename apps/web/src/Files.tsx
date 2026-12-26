@@ -4,7 +4,7 @@ import type { Project } from '../../../packages/protocol'
 import { api } from './state'
 
 /** 按项目加载索引；预览和加入草稿分开。没有自动上传或隐式向模型转发的文件内容。 */
-export function Files({ project, close, insert, pending }: {project:Project;close:()=>void;insert:(name:string,text:string)=>void;pending:boolean}) {
+export function Files({ project, close, insert, pending, focusSearch=false }: {project:Project;close:()=>void;insert:(name:string,text:string)=>void;pending:boolean;focusSearch?:boolean}) {
   const [paths,setPaths]=useState<string[]>([])
   const [path,choose]=useState('')
   const [filter,search]=useState('')
@@ -28,7 +28,7 @@ export function Files({ project, close, insert, pending }: {project:Project;clos
       <strong className="ellipsis" title={path}>{path||'项目文件'}</strong><span className="spacer"/>
       <button className="icon" aria-label="刷新文件" onClick={()=>update(v=>v+1)}><RefreshCw size={15}/></button>
       <button className="icon" aria-label="关闭文件" onClick={close}><X size={16}/></button></header>
-    {!path && <input className="file-search" value={filter} placeholder="搜索 Git 跟踪的文件" aria-label="查找文件" onChange={e=>search(e.target.value)}/>}
+    {!path && <input autoFocus={focusSearch} className="file-search" value={filter} placeholder="搜索 Git 跟踪的文件" aria-label="查找文件" onChange={e=>search(e.target.value)}/>}
     <div className="review-body">
       {loading ? <small>正在读取…</small> : error ? <p className="notice">{error}</p> : path ? <pre className="source">{text}</pre> : <>
         <small>{results.length} 个文件{results.length>200?' · 显示前 200 个，请缩小搜索范围':''}</small>

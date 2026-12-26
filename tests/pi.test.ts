@@ -8,6 +8,7 @@ import { expect, it } from 'vitest'
 /** 在空 HOME 的独立进程中加载 SDK，避免继承个人凭据、项目设置和运行时单例。 */
 it.each([
   ['fixture','pi-fixture-ok','恢复上下文，派生会话且不改写原文件'],
+  ['management-fixture','management-steer-mcp-ok','模型与技能管理、MCP 双传输、Steer、Follow-up、侧聊隔离和进程回收'],
   ['live-fixture','live-sync-ok','跨项目实时同步、撤权、切换、丢回执、故障恢复与来源隔离'],
   ['coding-fixture','red-approval-green-ok','停止、拒绝和批准后真实修改两个文件，运行测试并验证 Git 差异'],
 ])('Pi SDK %s · %s · %s', async (fixture, marker) => {

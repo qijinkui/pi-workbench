@@ -1,0 +1,93 @@
+/* 设置按类别切换，底部反馈和保存固定可见。窄屏改用横向分类栏，表单与列表各自约束长文本。 */
+.modal.wide { display:flex; flex-direction:column; width:min(880px,94vw); height:min(670px,88dvh); top:50%; max-height:none; transform:translate(-50%,-50%); padding:0; overflow:hidden }
+.wide>header { padding:0 15px 0 22px; min-height:54px; border-bottom:1px solid var(--line); margin:0 }
+.settings,.settings-pane,.dock,.dock-content,.web-pane { display:flex; flex:1; min-width:0; min-height:0 }
+.settings nav { padding:16px 10px; flex:0 0 177px; border-right:1px solid var(--line); background:var(--rail); overflow:auto }
+.settings nav button { width:100%; padding:9px 12px; font-size:13px; margin-bottom:3px; gap:10px }
+.settings-pane,.dock,.dock-content,.web-pane { flex-direction:column }
+.settings-body { flex:1; padding:24px 30px; overflow:auto; overscroll-behavior:contain }
+.settings-body h2 { font-size:19px; margin-bottom:16px }
+.settings-body p,.settings-body small,.dock-body p { color:var(--sub); overflow-wrap:anywhere; font-size:12.5px }
+.settings-body h3 { margin:22px 0 10px }
+.settings-body fieldset { margin:0; border:0; min-width:0; padding:0 }
+.setting-row,.setting-actions,.settings-pane footer,.settings-toolbar,.write-row,.run-actions,.web-pane form,.side-compose,.tabs,.tab,.quick-tools { display:flex; align-items:center; gap:8px }
+.setting-row { gap:14px; padding:14px 0; border-bottom:1px solid var(--line); flex-wrap:wrap }
+.setting-row>div:first-child { flex:1 1 175px; min-width:0; overflow-wrap:anywhere }
+.setting-row strong { font-size:13px; font-weight:520 }
+.setting-row small { display:block; font-size:12px; margin-top:3px }
+.setting-actions { flex:none; margin-left:auto; font-size:12px; gap:6px; flex-wrap:wrap }
+.setting-actions .secondary,.setting-actions select { padding:5px 9px; font-size:12px }
+.setting-actions .icon[aria-pressed=true] { color:#d49a22 }
+.settings select { background:var(--soft); color:var(--text); border:1px solid var(--stroke); border-radius:8px; font-family:inherit }
+.settings .switch { width:32px; height:19px; background:var(--stroke); border-radius:14px; padding:2px; margin-left:6px }
+.switch span { width:15px; height:15px; border-radius:50%; box-shadow:0 1px 3px #0003; background:white; transition:transform .12s }
+.settings .switch[aria-checked=true] { background:#2477df }
+.switch[aria-checked=true] span { transform:translateX(13px) }
+.settings .search { flex:1; min-width:0; font-size:13px }
+.settings-toolbar { margin:14px 0 6px }
+.settings-form { display:grid; gap:14px; font-size:13px }
+.settings-form :is(input,textarea,select) { display:block; margin-top:6px; width:100%; padding:10px; font-size:13px; background:var(--soft); border:1px solid var(--line); border-radius:9px }
+.settings-form :is(input,textarea,select):focus { outline:1px solid var(--sub) }
+.settings-pane footer { flex:none; padding:12px 22px; border-top:1px solid var(--line) }
+.settings-notice,.settings-pane .notice,.setting-confirm { font-size:13px; max-height:34%; padding:10px 22px; overflow:auto; overflow-wrap:anywhere; background:var(--soft) }
+.settings-notice { color:var(--green) }
+.setting-confirm pre { white-space:pre-wrap; unicode-bidi:isolate }
+.setting-confirm .setting-actions { margin-top:12px }
+/* 多标签工作区独立伸缩。视口不足以容纳三栏时以抽屉覆盖，主会话和运行组件不卸载。 */
+.dock { position:relative; flex:none; max-width:min(52vw,calc(100vw - min(var(--side),42vw) - 390px)); border-left:1px solid var(--line); background:var(--paper) }
+.collapsed .dock { max-width:65vw }
+.dock .grip { left:-3px; right:auto }
+.dock-head { padding:0 9px; gap:3px; border-bottom:1px solid var(--line) }
+.tabs { flex:1; gap:3px; min-width:0; overflow:auto; scrollbar-width:none }
+.tab { gap:0; flex:none; border-radius:8px; color:var(--sub); padding-right:3px }
+.tab.selected { color:var(--text); background:var(--active) }
+.tab button:first-child { padding:6px 7px; font-size:12px; gap:5px }
+.tab .icon { width:19px; height:20px }
+.dock .review { position:static; width:100%; flex:1; min-height:0; border:none; box-shadow:none }
+.dock-body { padding:22px; flex:1; overflow:auto; overflow-wrap:anywhere }
+.dock-body p { margin:8px 0 16px }
+.dock-body .row { font-size:13px; padding:0 6px; height:34px }
+.dock-body .row small { margin-left:auto; flex:none }
+.quick-tools { flex-wrap:wrap }
+.quick-tools .secondary { font-size:12px; gap:5px; padding:6px 10px }
+.web-pane { gap:8px; padding:14px }
+.web-pane input { font-size:13px; flex:1; background:var(--soft); border-radius:8px; padding:9px }
+.web-pane iframe { flex:1; border:1px solid var(--line); border-radius:10px; background:white }
+.companion header { padding:0 14px; font-size:13px }
+.side-hint { padding:0 16px }
+.side-compose { background:var(--menu); margin:12px; padding:10px; border:1px solid var(--stroke); border-radius:16px; align-items:flex-end }
+.side-compose textarea { min-height:50px; font-size:14px }
+/* 计量行保留 Pi Web 的统计口径；费用与时间缺失时不显示虚构值。 */
+.process { font-size:13px; color:var(--sub) }
+.process>summary { display:flex; width:fit-content; border-radius:5px; font-variant-numeric:tabular-nums; line-height:1.7; padding:3px 5px 3px 0; gap:6px }
+.process[open]>summary svg { transform:rotate(90deg) }
+.process :is(.tools,.answer) { margin:9px 0 0 8px; border-left:1px solid var(--stroke); padding-left:12px }
+.usage { display:grid; font-size:12px; gap:4px; margin:10px 0; color:var(--sub); font-variant-numeric:tabular-nums }
+.process .usage { margin-left:20px }
+.process .usage span:first-child { display:none }
+.usage-row { font-size:13px; padding:12px 0 4px; border-bottom:1px solid var(--line) }
+.queue div { overflow:auto; max-height:15vh; overflow-wrap:anywhere }
+.queue p { padding:4px 0; white-space:pre-wrap }
+.write-row { align-items:flex-end }
+.run-actions { flex:none; gap:5px; padding-bottom:3px }
+.run-actions button,.stop-action { padding:6px 9px; gap:5px; border:1px solid var(--stroke); font-size:12px; line-height:16px; border-radius:9px; font-weight:500 }
+.run-actions .side-action { padding-inline:7px }
+.run-actions .steer-action { color:light-dark(#1758bc,#91b9ff); border-color:#528ee44f; background:#528ee410 }
+.stop-action { margin-left:6px; color:var(--red); border-color:#d6434340; background:#d6434310; flex:none }
+@container(max-width:630px) { .operating .write-row { display:block } .run-actions { justify-content:flex-end; margin-top:5px } .run-actions .side-action { margin-right:auto } }
+@container(max-width:450px) { .operating .composer-bar .permission span { display:none } .operating .model { min-width:32px } }
+@media(max-width:1100px) {
+  .dock,.collapsed .dock { position:fixed; inset:0 0 0 auto; width:min(520px,100%)!important; max-width:100%; z-index:2; box-shadow:-8px 0 32px #0001 }
+  .dock .grip { display:none }
+}
+@media(max-width:760px) {
+  .settings { flex-direction:column }
+  .settings nav { display:flex; padding:6px 10px; gap:4px; flex:none; border:0; border-bottom:1px solid var(--line) }
+  .settings nav button { width:auto; flex:none; gap:5px; padding:7px; margin:0 }
+  .settings-body { padding:18px }
+  .settings-pane footer { padding:10px 12px }
+  .modal.wide { width:96vw; height:92dvh }
+  .settings .themes button { padding-inline:6px; gap:4px }
+  .bar { gap:2px; padding:0 7px }
+  .bar-project { display:none }
+}

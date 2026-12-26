@@ -193,8 +193,13 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         if webView === view, let url = action.request.url, url == address, action.targetFrame?.isMainFrame == true {
             decisionHandler(.allow); return
         }
+        // 仅右侧沙盒子框架可加载 HTTPS 页面；主页面和原生桥仍只信任当前回环实例。
+        // 不对来自嵌入网页的导航调用系统浏览器，也不允许它打开文件选择器。
+        if !smoke, webView === view, action.targetFrame?.isMainFrame == false, action.request.url?.scheme == "https" {
+            decisionHandler(.allow); return
+        }
         decisionHandler(.cancel)
-        if !smoke, webView === view, action.navigationType == .linkActivated, let url = action.request.url,
+        if !smoke, webView === view, action.sourceFrame.isMainFrame, action.navigationType == .linkActivated, let url = action.request.url,
            ["http", "https"].contains(url.scheme ?? "") { NSWorkspace.shared.open(url) }
     }
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
@@ -247,7 +252,7 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
               window.pwStage=9;stale.click();return 'confirmed'}
             if(window.pwStage===9&&input.value==='桌面派生验证'&&!send.disabled&&model.title==='fixture/\(nonce)'){
               window.pwStage=10;send.click();return 'sent'}
-            if(window.pwStage===10&&!q('.source-note')&&q('article')?.innerText.includes('fork-response')&&
+            if(window.pwStage===10&&!q('.source-note')&&q('article')?.innerText.includes('fork-response')&&q('.process .usage')&&
               document.querySelectorAll('.thread-link').length===2&&q('[aria-label="发送"]')){
               window.pwStage=11;q('[aria-label="返回"]').click();return 'back'}
             if(window.pwStage===11&&q('.source-note')&&input.value===''){type(long);window.pwStage=12;return 'fixture-remove'}
@@ -261,15 +266,38 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
             return ['counts','.folder','.thread-link','.live','[data-model]'].map(s=>s==='counts'?s:document.querySelectorAll(s).length).join(':')})()
             """
         } else {
+        // 离线分支只操作合成数据，按可见控件推进。桌面包必须能打开并保存管理面板、打开工作区、
+        // 发送侧聊、关闭再找回侧聊草稿；不能仅以应用启动或网页加载作为安装成功的依据。
         code = """
-        (()=>{const q=s=>document.querySelector(s), input=q('#prompt');
+        (()=>{const q=s=>document.querySelector(s), input=q('#prompt'), stage=window.pwStep||0;
         if(!input || !q('.open-project') || !q('.brand')?.innerText.includes('离线演示'))return 'loading';
         if(document.cookie.includes('pw_session='))return 'unsafe';
-        if(!window.pwSmoke){window.pwSmoke=true;
-          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'desktop-smoke');
-          input.dispatchEvent(new Event('input',{bubbles:true}));return 'typed'}
-        if(!window.pwSent && input.value==='desktop-smoke' && !q('.send').disabled){window.pwSent=true;q('.send').click();return 'sent'}
-        return q('.question')?.innerText==='desktop-smoke' && q('.answer')?.innerText.includes('启动真实 Pi 服务') && q('.permission') && q('[aria-label="发送"]')?'ok':'waiting'})()
+        const click=s=>{const b=q(s);if(b&&!b.disabled){window.pwStep=stage+1;b.click()}};
+        const type=(e,v)=>{if(!e)return;window.pwStep=stage+1;
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,v);
+          e.dispatchEvent(new Event('input',{bubbles:true}))};
+        switch(stage) {
+          case 0:click('.sidebar footer button');break;
+          case 1:click('[data-section=models]');break;
+          case 2:click('[aria-label="设为默认 GPT-5.3-Codex"]');break;
+          case 3:click('.settings footer .primary');break;
+          case 4:if(q('.settings-notice'))click('[data-section=mcp]');break;
+          case 5:if(q('.settings-body')?.innerText.includes('添加 MCP 服务'))click('[data-section=skills]');break;
+          case 6:if(q('.settings-toolbar'))click('.modal [aria-label="关闭"]');break;
+          case 7:if(q('.model')?.title==='GPT-5.3-Codex')click('[aria-label="右侧工作区"]');break;
+          case 8:if(q('.quick-tools'))click('[aria-label="查看变更"]');break;
+          case 9:if(q('.patch')&&document.querySelectorAll('.tab').length===2)type(input,'desktop-smoke');break;
+          case 10:if(input.value==='desktop-smoke')click('main .send');break;
+          case 11:if(q('.steer-action')&&q('.follow-action')&&q('.stop-action'))type(input,'side-smoke');break;
+          case 12:if(input.value==='side-smoke')click('.side-action');break;
+          case 13:if(q('.dock .question')?.innerText==='side-smoke')type(q('.side-compose textarea'),'side-draft');break;
+          case 14:if(q('.side-compose textarea')?.value==='side-draft')click('[aria-label="关闭侧聊标签"]');break;
+          case 15:click('.sidebar .action:nth-of-type(4)');break;
+          case 16:click('.draft-row .row');break;
+          case 17:if(q('.side-compose textarea')?.value==='side-draft' && q('main .question')?.innerText==='desktop-smoke' &&
+            q('main .answer')?.innerText.includes('启动真实 Pi 服务') && q('.permission') && q('[aria-label="发送侧聊"]') && q('[aria-label="发送"]'))return 'ok';
+        }
+        return 'waiting'})()
         """
         }
         web.evaluateJavaScript(code) { [weak self, weak web] value, error in

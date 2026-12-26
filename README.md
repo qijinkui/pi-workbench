@@ -20,6 +20,12 @@ Open **http://127.0.0.1:31415** on a trusted single-user machine. With no argume
 
 The app follows saved messages and reads activity IDs from the optional local Pi Web status endpoint. It cannot observe unsaved tokens or approve or stop another process's work. Continuing an external thread creates a separate session. Use the refresh button to rescan sessions and models. If the model or thinking level becomes unavailable, choose a replacement before sending. If the source changes while you write, review the new context and confirm it. If it disappears, open the draft to copy its full text.
 
+## Manage models, skills and MCP
+
+Open **设置** (Settings) in the lower left. Choose a default model, enable or disable models, and set thinking levels. Pi still manages providers and credentials. **Skills 技能** lists user skills and authorized project skills. Create a text skill, add it to the draft, save, then insert `/skill:name` in the composer. The workbench stores its own choices in `workbench.json` under the Pi agent directory. Demo settings are in memory only.
+
+Under **MCP 服务**, enter an absolute executable path with one argument per line, or a loopback URL such as `http://127.0.0.1:8080/mcp`. Enable and save before testing. Saving never starts the service. **Confirming a test can run local code.** Tests and model access require a trusted workspace with `--tools`. Tool discovery and each model call require separate approval. Existing Pi MCP entries are name-only, not inherited. Do not enter credentials. Remote or authenticated services and the stateless MCP revision are not supported.
+
 ## Build the Mac app
 
 On Apple Silicon with macOS 14.5+ and Xcode Command Line Tools, run `corepack pnpm mac` after installing dependencies. The output directory under `dist/` contains a standalone `.app`, ZIP and SHA-256 checksum. The build verifies a pinned official Node archive. Set `PW_NODE_ARCHIVE` to use a local copy of that archive. The application is ad-hoc signed, **not Developer ID signed or notarized**. Build from trusted source; do not disable system security protections.
@@ -47,7 +53,9 @@ corepack pnpm start --workspace /absolute/path/to/a/trusted/project --history --
 ## Workflow
 
 - Navigate by project or search by title. Drafts, pins and aliases belong to the current tab and service instance. Changes to these labels never rename a Pi file.
-- Queue one chat-only follow-up. It runs only on successful completion, not on interruption, truncation or failure. On lost responses the client can query the original receipt instead of replaying a request.
+- During a run, Enter steers the same session after the current tools finish, with the same approvals. Alt+Enter queues a **Follow-up**. Swap the shortcuts in Settings. Up to eight follow-ups run in order as new chat-only turns. Stopping, truncation or failure halts the queue. On lost responses the client checks the original receipt instead of automatically replaying a request.
+- Use the speech bubble plus button for a separate chat without the main transcript. Recover its draft in the draft list. Stop affects only the selected run. Open the right workspace with ⌘/Ctrl+J for activity, usage, changes, files, terminal and a script-disabled HTTPS preview. Sites may refuse embedding.
+- Expand process statistics for recorded token and cache usage. The collapsed price excludes the separate final answer. Expanded estimates include the answer and attributable tool and compaction usage, not a complete provider invoice.
 - Inspect tracked UTF-8 files up to 256 KiB. Hidden paths, symlinks and common key filenames are excluded. This is not a secret scanner. Git review shows tracked changes against HEAD and untracked names, without staging or restoring files.
 - Run `corepack pnpm accept` for type checking, a Web build, isolated Git and SDK tests with a scripted local provider, and a production dependency audit. `corepack pnpm accept:mac` also builds and verifies a relocated Mac bundle, including a WebKit model switch and fork. Rebuild and restart after UI changes.
 

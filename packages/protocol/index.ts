@@ -1,4 +1,4 @@
-/** 浏览器和服务端之间唯一的传输契约。路径、SDK 对象和凭据均留在服务端。 */
+/** 浏览器与服务端的传输契约。Pi 历史路径、SDK 对象和凭据留在服务端，工作台管理数据只按需读取。 */
 export const levels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 export type Level = typeof levels[number]
 export type Access = 'chat' | 'coding'
@@ -14,9 +14,26 @@ export interface Summary {
   waiting?: boolean; model?: string; level?: Level; started?: number; terminal?: boolean
   revision?: string; external?: 'running' | 'waiting' | 'subagents'; forked?: boolean
 }
-export interface Message { role: 'user' | 'assistant' | 'tool' | 'notice' | 'output' | 'status'; text: string }
+/** 只传聚合值，不传思考正文和工具结果。过程金额与含最终回复的合计分开，缺测不冒充零费用。 */
+export interface Metrics {
+  messages:number; calls:number; durationMs?:number; cost:number; totalCost:number; partialCost?:boolean; partialTokens?:boolean
+  input:number; output:number; cacheRead:number; cacheWrite:number; span:number; answer:boolean
+}
+export interface Message { role: 'user' | 'assistant' | 'tool' | 'notice' | 'output' | 'status'; text: string; metrics?:Metrics }
+export interface ServerSpec { name:string; enabled:boolean; transport:'stdio'|'http'; target:string; args:string[] }
+export interface Preferences {
+  defaultModel?:string; disabledModels:string[]; disabledSkills:string[]; depths:Record<string,Level>
+  servers:ServerSpec[]; snippets:(SkillInfo & {body:string})[]
+}
+/** 与常规会话快照分离：只有打开管理中心才传管理清单，写入绑定所见版本。 */
+export interface Management {
+  revision:string; config:Preferences; catalog:Model[]; skills:(SkillInfo & {source:string})[]
+  externalServers?:{name:string;source:string}[]
+}
 export interface Page { offset: number; messages: Message[] }
-export interface Thread extends Summary, Page { approval?: Approval; queued?: string; access?: Access }
+export interface Thread extends Summary, Page {
+  approval?: Approval; queued?: string; access?: Access; canSteer?:boolean; steering?:string; followUps?:string[]
+}
 /** 未受理返回 null；不回显原始消息，也不能凭回执重新授权。 */
 export interface Receipt { id: string | null }
 export interface Snapshot {
@@ -25,7 +42,7 @@ export interface Snapshot {
 }
 export interface Prompt {
   project: string; thread?: string; text: string; model: string; level: Level; access: Access
-  requestId?: string; after?: string; revision?: string
+  requestId?: string; after?: string; revision?: string; delivery?:'steer'|'followUp'
 }
 export interface Review { diff: string; status: string; branch: string | null }
 

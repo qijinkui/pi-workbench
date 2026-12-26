@@ -1,16 +1,21 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { busy, levels, type Message, type Model, type Page, type Project, type Prompt, type Review, type Snapshot, type Summary, type SyncInfo, type Thread } from '../../packages/protocol'
 import { ApprovalGate } from './approval'
+import { ProcessMeter, type Observation } from './metrics'
+import type { management } from './management'
+
+type Steer=(text:string)=>Promise<void>
 
 /** 驱动只能向自己的轮次追加展示数据，不能持有浏览器连接或绕过工具审批。 */
 export interface Turn {
   id: string; input: Prompt; signal: AbortSignal; source?: {id:string; revision:string}
   append: (role: Message['role'], text: string) => void
+  onSteer?:(handler:Steer|undefined)=>void; steered?:()=>void; measure?:(message:Observation)=>void
   approve?: (name: string, params: string, signal: AbortSignal) => Promise<boolean>
 }
 export interface Driver {
   demo: boolean; coding: boolean; projects: Project[]; models: Model[]; history: Summary[]
-  sync?: SyncInfo; defaultModel?: string
+  sync?: SyncInfo; defaultModel?: string; management?:ReturnType<typeof management>
   refresh?(force:boolean,signal:AbortSignal):Promise<boolean>
   verify?(id:string,revision:string):void
   load(id: string): Message[]
@@ -27,7 +32,7 @@ export class UserError extends Error {
 }
 interface Job {
   runId: string; controller: AbortController; done: Promise<void>; gate: ApprovalGate
-  queued?: Prompt; coding: boolean
+  queue:Prompt[]; coding:boolean; steer?:Steer; steering?:Prompt
 }
 
 /**
@@ -40,6 +45,7 @@ export class Workbench {
   private readonly transcripts = new Map<string, Message[]>()
   private readonly previews = new Map<string, Message[]>()
   private readonly jobs = new Map<string, Job>()
+  private readonly probing=new Map<string,Promise<unknown>>()
   private readonly receipts = new Map<string, {id: string; digest: string}>()
   private readonly forks=new Map<string,{id:string;revision:string}>()
   private readonly lifetime=new AbortController()
@@ -74,7 +80,8 @@ export class Workbench {
         if (next.get(id)?.revision!==info.revision) this.previews.delete(id)
         if (!next.has(id)) this.threads.delete(id)
       }
-      for (const [id,t] of next) this.threads.set(id,{...t})
+      // 静态演示记录首次续聊后由本地持有，配置强刷不能用历史摘要覆盖正在等待审批的 runId。
+      for (const [id,t] of next) if (!this.transcripts.has(id) && !this.jobs.has(id)) this.threads.set(id,{...t})
       this.changed()
     }).finally(()=>{this.refreshing=undefined})
     await this.refreshing
@@ -111,7 +118,8 @@ export class Workbench {
   private thread(id: string): Thread {
     const page = this.page(id)
     const job = this.jobs.get(id)
-    return { ...this.threads.get(id)!, ...page, approval:job?.gate.pending, queued:job?.queued?.text,
+    return { ...this.threads.get(id)!, ...page, approval:job?.gate.pending, queued:job?.queue[0]?.text,
+      followUps:job?.queue.map(q=>q.text),canSteer:!!job?.steer && !job.steering && !job.controller.signal.aborted,steering:job?.steering?.text,
       access:job ? (job.coding ? 'coding' : 'chat') : undefined }
   }
 
@@ -133,12 +141,26 @@ export class Workbench {
 
   start(input:Prompt) { return this.submit(input,false) }
 
+  /** 测试也可能启动本机程序，必须与该项目的命令、编码共用互斥，不能与关服或下一次测试交叠。 */
+  private occupied(project:string) {
+    return this.probing.has(project) || [...this.jobs].some(([id,job])=>job.coding && this.threads.get(id)?.project===project)
+  }
+  async testServer(project:string,revision:string,name:string) {
+    if (this.closing || !this.driver.coding || !this.driver.management || this.driver.demo ||
+        !this.driver.projects.some(p=>p.id===project && !p.discovered)) throw new UserError('请先在可信项目中授权编码工具',403)
+    if (this.occupied(project)) throw new UserError('该工作区已有编码任务或连接测试',409)
+    const probe=this.driver.management.probe(project,revision,name,this.lifetime.signal)
+    this.probing.set(project,probe)
+    try {return await probe}
+    finally {this.probing.delete(project)}
+  }
+
   /** 校验和占位之间没有 await。丢回执时同一请求只返回原线程，不能更换正文、权限或目标。 */
   private submit(input: Prompt,terminal:boolean) {
     if (this.closing) throw new UserError('服务正在关闭',503)
     if (!input || typeof input.text !== 'string' || !input.text.trim() || input.text.length > 60000) throw new UserError('请检查消息长度')
     const key = input.requestId
-    const digest = createHash('sha256').update(JSON.stringify([terminal,input.project,input.thread,input.text,input.model,input.level,input.access,input.after,input.revision])).digest('hex')
+    const digest = createHash('sha256').update(JSON.stringify([terminal,input.project,input.thread,input.text,input.model,input.level,input.access,input.after,input.revision,input.delivery])).digest('hex')
     if (key !== undefined) {
       if (typeof key !== 'string' || !/^[\da-f-]{36}$/i.test(key)) throw new UserError('无效的请求标识')
       const previous = this.receipts.get(key)
@@ -160,17 +182,34 @@ export class Workbench {
     if (input.thread !== undefined && !info) throw new UserError('会话不存在',404)
     if (info && info.project !== input.project) throw new UserError('会话不属于该项目',409)
     if (Boolean(info?.terminal)!==terminal) throw new UserError('终端与模型会话不能混用',409)
+    if (input.delivery!==undefined && (!input.after || !['steer','followUp'].includes(input.delivery))) throw new UserError('无效的投递方式')
     if (input.after !== undefined) {
-      // 追加不是抢占：只接收一条仅对话的后续请求，必须明确指定正在观察的轮次。
-      const job = this.jobs.get(id)
-      if (!job || job.runId !== input.after || job.queued || input.access !== 'chat' || job.controller.signal.aborted) {
+      const job=this.jobs.get(id)
+      if (!job || job.runId!==input.after || info?.phase!=='running' || input.access!=='chat' || job.controller.signal.aborted) {
         throw new UserError('无法追加，请刷新当前任务状态',409)
       }
-      job.queued = input
+      if (input.delivery==='steer') {
+        // 仅向当前运行实例交付文本，保持模型、档位与原来的逐次审批边界。回执只表示受理，
+        // SDK 的 user 事件才表示交付；取消或结束后未交付的正文显式保留，不换轮重试。
+        if (!job.steer || job.steering || info.model!==input.model || info.level!==input.level || input.text.trimStart().startsWith('/')) {
+          throw new UserError('引导须使用当前模型和档位，仅支持普通文本，请核对运行状态',409)
+        }
+        job.steering=input
+        void job.steer(input.text).catch(()=>{
+          if (this.jobs.get(id)!==job || job.steering!==input) return
+          job.steering=undefined
+          this.transcripts.get(id)!.push({role:'notice',text:`未交付的引导：${input.text}`})
+          this.changed()
+        })
+      } else {
+        // 兼容 0.3 的单条 after 协议。显式 Follow-up 按 FIFO 逐轮重建无工具会话，不继承编码权限。
+        if (job.queue.length>=(input.delivery==='followUp'?8:1)) throw new UserError('无法追加，后续队列已满',409)
+        job.queue.push(input)
+      }
       this.changed()
     } else {
-      if (busy(info?.phase)) throw new UserError('会话正在运行',409)
-      if (input.access === 'coding' && [...this.jobs].some(([other,job]) => job.coding && this.threads.get(other)?.project === input.project)) {
+      if (busy(info?.phase) || this.jobs.has(id)) throw new UserError('会话正在运行',409)
+      if (input.access === 'coding' && this.occupied(input.project)) {
         throw new UserError('该工作区已有编码任务，请等待完成或使用独立工作树',409)
       }
       if (info?.revision) {
@@ -202,7 +241,7 @@ export class Workbench {
    * 在 SDK 初始化前占住线程。取消先关闭审批，再等驱动释放资源。只有正常完成时才启动队列，
    * 失败或取消时把未执行内容保留在提示中，不把它静默重放到未知的上下文。
    */
-  private launch(id: string, input: Prompt) {
+  private launch(id: string, input: Prompt,queue:Prompt[]=[]) {
     const thread = this.threads.get(id)!
     const runId = randomUUID()
     const controller = new AbortController()
@@ -213,17 +252,32 @@ export class Workbench {
     thread.model = input.model
     thread.level = input.level
     const messages = this.transcripts.get(id)!
+    let meter=new ProcessMeter(messages.length+1,thread.started)
+    let freshAssistant=false
     const gate = new ApprovalGate(waiting => { thread.waiting = waiting; this.changed() })
     const append: Turn['append'] = (role, text) => {
       if (!text || signal.aborted || thread.runId !== runId) return
       const last = messages.at(-1)
-      if (last?.role===role && (role==='assistant'||role==='output')) last.text += text
+      if (last?.role===role && ((role==='assistant'&&!freshAssistant)||role==='output')) last.text += text
       else messages.push({role,text})
+      if (role==='assistant') freshAssistant=false
       this.changed()
     }
     const done = Promise.resolve().then(async () => {
       signal.throwIfAborted()
-      const turn:Turn={id,input,signal,append,source:this.forks.get(id),approve:(name,params,toolSignal) =>
+      const turn:Turn={id,input,signal,append,source:this.forks.get(id),
+        onSteer:handler=>{if (this.jobs.get(id)===job && !signal.aborted) {job.steer=handler;this.changed()}},
+        steered:()=>{
+          // SDK 取出引导后，取消压缩也可能先写入 user 事件再退出。清队列无法撤回已取出的消息，
+          // 因此这里不走丢弃取消后分片的 append，仍记入实际交付；只拒绝旧轮次的迟到事件。
+          if (this.jobs.get(id)!==job || !job.steering) return
+          const delivered=Date.now()
+          meter.finish(messages,delivered)
+          messages.push({role:'user',text:job.steering.text});job.steering=undefined
+          meter=new ProcessMeter(messages.length,delivered);this.changed()
+        },
+        measure:m=>{if (this.jobs.get(id)===job) {meter.observe(m);if (m.role==='assistant') freshAssistant=true}},
+        approve:(name,params,toolSignal) =>
         gate.request(name,params,AbortSignal.any([signal,toolSignal]))}
       if(thread.terminal) await this.driver.command!(turn)
       else await this.driver.run(turn)
@@ -233,16 +287,18 @@ export class Workbench {
       append('notice',error instanceof UserError ? error.message : '本次执行失败。请检查 Pi 模型授权、网络和项目配置。')
     }).finally(() => {
       gate.cancel()
-      const queued = this.jobs.get(id)?.queued
+      meter.finish(messages,Date.now())
+      if (job.steering) messages.push({role:'notice',text:`未交付的引导：${job.steering.text}`})
       if (signal.aborted) thread.phase = 'stopped'
       thread.updated = Date.now()
       this.jobs.delete(id)
       delete thread.runId
-      if (queued && !this.closing && thread.phase === 'done') this.launch(id,queued)
-      else if (queued) messages.push({role:'notice',text:`未执行的追加消息：${queued.text}`})
+      if (queue.length && !this.closing && thread.phase==='done') this.launch(id,queue.shift()!,queue)
+      else for (const queued of queue) messages.push({role:'notice',text:`未执行的追加消息：${queued.text}`})
       this.changed()
     })
-    this.jobs.set(id,{runId,controller,done,gate,coding:input.access==='coding'})
+    const job:Job={runId,controller,done,gate,coding:input.access==='coding',queue}
+    this.jobs.set(id,job)
     append('user',input.text)
   }
 
@@ -268,6 +324,7 @@ export class Workbench {
     this.closing = true
     this.lifetime.abort()
     for (const [id,job] of this.jobs) this.stop(id,job.runId)
-    await Promise.all([this.refreshing?.catch(()=>{}),...[...this.jobs.values()].map(job=>job.done)])
+    // 测试进程也可能持有 stdio 子进程或 HTTP 会话；取消信号发出后仍须等待各自的 finally。
+    await Promise.all([this.refreshing?.catch(()=>{}),Promise.allSettled(this.probing.values()),...[...this.jobs.values()].map(job=>job.done)])
   }
 }

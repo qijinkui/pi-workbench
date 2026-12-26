@@ -1,30 +1,31 @@
 import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ArrowRight, Check, ChevronDown, FileDiff, Files as FileIcon, Folder, Laptop, MessageSquare, Moon, PanelLeft, PanelRight, RefreshCw, Search, SquarePen, SquareTerminal, Sun, Trash2 } from 'lucide-react'
+import { ArrowRight, ChevronDown, FileDiff, Files as FileIcon, Folder, MessageSquare, PanelLeft, PanelRight, RefreshCw, Search, SquarePen, SquareTerminal, Trash2 } from 'lucide-react'
 import type { Snapshot } from '../../../packages/protocol'
 import { api, bootstrap, usePreference, useSessionValue, useWorkspace } from './state'
 import { selection, useNavigation, type Location } from './navigation'
 import type { Position } from './Conversation'
 import { Composer } from './Composer'
 import { Sidebar } from './Sidebar'
-import { Review } from './Review'
+import { Dock, useDock, type Pane } from './Dock'
 import { Approval } from './Approval'
-import { Files } from './Files'
 import { Terminal } from './Terminal'
 import { Choice, Modal, Popup } from './components'
 import './style.css'
 import './workspace.css'
+import './workbench.css'
+import { Settings, type Section } from './Settings'
 
 // 新对话首屏不加载 Markdown 解析器，等实际打开会话时才请求。
 const Conversation = lazy(async () => ({ default: (await import('./Conversation')).Conversation }))
-const themes = { system: ['跟随系统', Laptop], light: ['浅色', Sun], dark: ['深色', Moon] } as const
 const mobile = () => matchMedia('(max-width: 760px)').matches
 // 仅原生容器注入这个无参数的目录选择入口；页面无法指定磁盘路径或继承之前的勾选项。
 const picker=(window as Window & {webkit?:{messageHandlers?:{openWorkspace?:{postMessage:(action:'choose')=>void}}}}).webkit?.messageHandlers?.openWorkspace
 
 /** 工作台视图仅协调面板、导航及当前快照。未匹配的旧响应不会参与消息或审批渲染。 */
 function App({initial}:{initial:Snapshot}) {
-  const navigation=useNavigation(initial)
+  const dock=useDock()
+  const navigation=useNavigation(initial,(project,id)=>dock(project).open('side',id))
   const {target,nav,drafts,draft,key,choices,problem,warn,pending}=navigation
   const id=target.id
   const {snapshot,error,connected,refresh}=useWorkspace(id,initial)
@@ -38,9 +39,12 @@ function App({initial}:{initial:Snapshot}) {
     finally {setSyncing(false)}
   }
   const [width,resize]=usePreference<number|null>('width',null)
-  const [theme,chooseTheme]=usePreference<keyof typeof themes>('theme','system')
-  const [panel,panelTo]=useState<'review'|'files'>()
-  const [dialog,show]=useState<'settings'|'search'|'drafts'|'skills'>()
+  const [theme,chooseTheme]=usePreference<'system'|'light'|'dark'>('theme','system')
+  const layout=dock(target.project)
+  const panel=layout.visible?layout.active:undefined
+  const panelTo=(kind?:Pane)=>kind?layout.open(kind):layout.hide()
+  const [shortcut,setShortcut]=usePreference<'steer'|'followUp'>('running-enter','steer')
+  const [dialog,show]=useState<Section|'search'|'drafts'>()
   const [query,search]=useState('')
   const [pins,pin]=useSessionValue<string[]>('pins',[])
   const [aliases,rename]=useSessionValue<Record<string,string>>('aliases',{})
@@ -74,12 +78,13 @@ function App({initial}:{initial:Snapshot}) {
     edit(text);panelTo(undefined)
   }
   useEffect(()=>{document.documentElement.dataset.theme=theme},[theme])
+  // 当前项目变化时重绑监听器；收起只影响当前项目，不修改其他项目已保存的标签。
   useEffect(()=>{
     const media=matchMedia('(max-width: 760px)')
     const update=()=>{hide(media.matches);if(media.matches)panelTo(undefined)}
     media.addEventListener('change',update)
     return ()=>media.removeEventListener('change',update)
-  },[])
+  },[target.project])
   useEffect(()=>{
     function onKey(e:KeyboardEvent) {
       if(dialog||e.defaultPrevented||e.isComposing) return
@@ -89,7 +94,8 @@ function App({initial}:{initial:Snapshot}) {
         case 'k':beginSearch();break
         case 'n':newChat(project.id);break
         case 'b':hide(!hidden);break
-        case ',':show('settings');break
+        case ',':show('general');break
+        case 'j':layout.toggle();break
         default:return
       }
       e.preventDefault()
@@ -102,7 +108,6 @@ function App({initial}:{initial:Snapshot}) {
     try {await api(`stop/${encodeURIComponent(id)}/${current.runId}`,{});refresh()}
     catch {warn('停止未确认，请刷新查看运行状态。')}
   }
-  const closePanel=()=>panelTo(undefined)
   const closeDialog=()=>show(undefined)
   const showSkills=()=>show('skills')
   return <div className={`app ${hidden?'collapsed':''} ${panel?'reviewing':''}`} style={width?{'--side':`${width}px`} as CSSProperties:undefined}>
@@ -110,7 +115,7 @@ function App({initial}:{initial:Snapshot}) {
       <Sidebar data={{...snapshot,threads}} active={target} open={open}
         back={nav.index?()=>{navigation.jump(nav.index-1);dismiss()}:undefined}
         next={nav.index+1<nav.history.length?()=>{navigation.jump(nav.index+1);dismiss()}:undefined}
-        collapse={()=>hide(true)} search={beginSearch} preferences={()=>show('settings')} skills={showSkills}
+        collapse={()=>hide(true)} search={beginSearch} preferences={()=>show('general')} skills={showSkills}
         drafts={Object.keys(drafts).length} listDrafts={()=>show('drafts')}
         resize={x=>resize(Math.max(236,Math.min(480,x)))} pins={pins}
         toggle={item=>pin(pins.includes(item)?pins.filter(p=>p!==item):[...pins,item])} rename={(item,value)=>rename({...aliases,[item]:value})}/></>}
@@ -123,9 +128,10 @@ function App({initial}:{initial:Snapshot}) {
         {picker && <button className="chip open-project" title="打开项目 ⌘O" onClick={()=>picker.postMessage('choose')}><Folder size={15}/>打开项目</button>}
         {!connected && <small className="muted">正在重连…</small>}
         {snapshot.sync && <button className="icon" title="同步 Pi 会话与模型" aria-label="同步 Pi 会话与模型" disabled={syncing} onClick={sync}><RefreshCw size={16} className={syncing?'spin':''}/></button>}
-        {terminal && <button className={`icon ${inTerminal?'active':''}`} aria-label="本地终端" title="本地终端" onClick={()=>{if(!inTerminal)open(terminal)}}><SquareTerminal size={17}/></button>}
+        {terminal && <button className={`icon ${panel==='terminal'?'active':''}`} aria-label="本地终端" title="本地终端" onClick={()=>panelTo('terminal')}><SquareTerminal size={17}/></button>}
         {!project.discovered && <><button className={`icon ${panel==='files'?'active':''}`} aria-label="项目文件" aria-pressed={panel==='files'} title="项目文件" onClick={()=>panelTo(panel==='files'?undefined:'files')}><FileIcon size={17}/></button>
-        <button className={`icon ${panel==='review'?'active':''}`} aria-label="查看变更" aria-pressed={panel==='review'} title="查看变更" onClick={()=>panelTo(panel==='review'?undefined:'review')}><PanelRight size={17}/></button></>}
+        <button className={`icon ${panel==='review'?'active':''}`} aria-label="查看变更" aria-pressed={panel==='review'} title="查看变更" onClick={()=>panelTo(panel==='review'?undefined:'review')}><FileDiff size={17}/></button></>}
+        <button className={`icon ${panel?'active':''}`} aria-label="右侧工作区" aria-expanded={!!panel} title="右侧工作区 ⌘J" onClick={layout.toggle}><PanelRight size={17}/></button>
       </header>
       {snapshot.sync?.warning && <div className="sync-progress" role="status">{snapshot.sync.warning}</div>}
       {!!(problem||error) && <div role="alert" className="banner">{problem||error}<button disabled={pending} onClick={()=>{warn('');void navigation.reconcile();refresh()}}>{draft?.attempted?'核对回执':'刷新'}</button></div>}
@@ -144,8 +150,8 @@ function App({initial}:{initial:Snapshot}) {
         {/* 线程与输入使用不同 key；重新挂载时只恢复模型和草稿，绝不静默恢复授权。 */}
         {stale && current?.revision && <div className="banner stale" role="alert">来源已更新，请先核对最新消息。<button disabled={pending} onClick={()=>navigation.confirm(current.revision!)}>确认使用新上下文</button></div>}
         {(!id||current) && !current?.terminal && <Composer key={`composer:${key}`} selected={selected} stale={stale} choose={navigation.choose} revision={current?.revision}
-          data={snapshot} project={project} id={id} phase={current?.phase} runId={current?.runId} queued={current?.queued} currentAccess={current?.access} pending={pending}
-          text={draft?.text??''} edit={edit} send={input=>navigation.send(input,refresh)} stop={stop} change={newChat} files={()=>panelTo('files')} skills={showSkills}/>}
+          data={snapshot} project={project} id={id} phase={current?.phase} runId={current?.runId} currentAccess={current?.access} pending={pending} shortcut={shortcut} manageModels={()=>show('models')}
+          text={draft?.text??''} edit={edit} send={(input,side)=>navigation.send(input,refresh,side)} stop={stop} change={newChat} files={()=>panelTo('files')} skills={showSkills}/>}
         {!id && <div className="shortcuts column">
           <button onClick={beginSearch}><MessageSquare size={15}/>继续之前的对话<ArrowRight size={14}/></button>
           {project.discovered ? picker ? <button onClick={()=>picker.postMessage('choose')}><Folder size={15}/>打开可信项目并启用编码工具<ArrowRight size={14}/></button> : <small>使用 --workspace 与 --tools 打开可信项目以启用编码。</small> :
@@ -153,8 +159,8 @@ function App({initial}:{initial:Snapshot}) {
         </div>}
       </div>
     </main>
-    {panel==='review' && <Review key={project.id} project={project} demo={snapshot.demo} close={closePanel}/>}
-    {panel==='files' && <Files key={project.id} project={project} close={closePanel} insert={addFile} pending={pending||inTerminal}/>}
+    {panel && <Dock key={project.id} companion={navigation.companion} layout={layout} project={project} data={snapshot} current={current} open={to=>{layout.hide();open(to)}} insert={addFile}
+      pending={pending||inTerminal||Boolean(id&&!current)} pick={picker?()=>picker.postMessage('choose'):undefined}/>}
     {dialog==='search' && <Modal title="搜索会话" close={closeDialog}>
       <div className="search"><Search size={17}/><input placeholder="搜索会话标题" value={query} onChange={e=>search(e.target.value)} onKeyDown={e=>{
         if(e.key==='Enter'&&!e.nativeEvent.isComposing&&matches.length===1)open(matches[0])
@@ -165,27 +171,21 @@ function App({initial}:{initial:Snapshot}) {
     {dialog==='drafts' && <Modal title="草稿箱" close={closeDialog}>
       <small>草稿仅保存在当前标签页，服务重启后不会自动恢复。</small>
       <div className="results">{Object.entries(drafts).map(([k,item])=><div key={k} className="draft-row">
-        <button className="row" onClick={()=>open(item.target)}><span className="ellipsis">{item.text}</span><small>{projectName(item.target.project)}</small></button>
+        <button className="row" onClick={()=>{
+          if (!k.startsWith('side:')) {open(item.target);return}
+          // 侧聊标签可能已经关闭。先定位项目，再从草稿目标恢复原线程，不把正文带入主对话。
+          if (item.target.project!==project.id) newChat(item.target.project)
+          show(undefined);if(mobile())hide(true)
+          dock(item.target.project).open('side',item.target.id)
+        }}><span className="ellipsis">{k.startsWith('side:')?'侧聊 · ':''}{item.text}</span><small>{projectName(item.target.project)}</small></button>
         <button className="icon" disabled={pending} title="丢弃草稿" aria-label="丢弃草稿" onClick={()=>navigation.discard(k)}><Trash2 size={14}/></button>
       </div>)}</div>
     </Modal>}
-    {dialog==='skills' && <Modal title="技能与项目指令" close={closeDialog}>
-      <p className="muted">{project.name} · {project.instructions?'已加载项目指令':'未加载项目指令'}</p>
-      {!project.skills?.length ? <p>未启用技能或没有可用技能。仅对可信项目使用 <code>--resources</code> 启动；不自动执行扩展脚本。</p> :
-        <div className="results">{project.skills.map(skill=><button className="skill" disabled={pending||inTerminal} key={skill.name} onClick={()=>{
-          edit(`/skill:${skill.name} ${draft?.text?.replace(/^\/skill:\S+\s*/, '')??''}`);dismiss()
-        }}><strong>{skill.name}</strong><small>{skill.description}</small></button>)}</div>}
-    </Modal>}
-    {dialog==='settings' && <Modal title="设置" close={closeDialog}>
-      <h3>外观</h3><div className="themes">{(Object.keys(themes) as (keyof typeof themes)[]).map(k=>{
-        const [label,Icon]=themes[k]
-        return <button aria-pressed={theme===k} className={theme===k?'active':''} key={k} onClick={()=>chooseTheme(k)}><Icon size={16}/>{label}{theme===k && <Check size={13}/>}</button>
-      })}</div>
-      <h3>工作区</h3><p className="muted">{snapshot.demo?'离线演示使用合成数据，不读写本机项目。':'连接到本地 Pi。首次续聊派生新记录，不改写来源文件。'}</p>
-      {snapshot.sync && <><h3>Pi 同步</h3><p className="muted">{snapshot.sync.scope==='all'?'自动发现 · 仅对话':'限定工作区'} · {threads.filter(t=>!t.terminal).length} 个会话 · {snapshot.models.length} 个模型<br/>
-        {snapshot.sync.bridge==='connected'?`Pi Web 已连接 · ${threads.filter(t=>t.external).length} 个外部活跃会话${snapshot.sync.unmatched?` · ${snapshot.sync.unmatched} 个尚未匹配文件`:''}`:snapshot.sync.bridge==='off'?'未启用 Pi Web 状态读取':'Pi Web 不可用，仅同步文件，外部运行状态未知'}。只跟随已保存消息，外部审批和停止请回原窗口。</p></>}
-      <button className="secondary" onClick={()=>resize(null)}>恢复默认侧边栏宽度</button>
-    </Modal>}
+    {dialog && dialog!=='drafts' && dialog!=='search' && <Settings key={project.id} initial={dialog} close={closeDialog} refresh={refresh}
+      data={snapshot} project={project} pick={picker?()=>picker.postMessage('choose'):undefined} theme={theme} chooseTheme={chooseTheme} reset={()=>resize(null)} shortcut={shortcut} setShortcut={setShortcut}
+      insert={pending||inTerminal||Boolean(id&&!current)?undefined:name=>{
+        edit(`/skill:${name} ${draft?.text?.replace(/^\/skill:\S+\s*/, '')??''}`);dismiss()
+      }}/> }
   </div>
 }
 

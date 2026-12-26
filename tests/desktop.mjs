@@ -95,6 +95,7 @@ try {
   await exec('codesign',['--verify','--strict','--deep',app],{env,timeout:30000})
   const {stdout}=await exec(join(app,'Contents/MacOS/Workbench'),['--smoke-test'],{env,cwd:home,timeout:40000})
   assert(stdout.includes('desktop-webkit-smoke-ok'))
+  console.log('desktop-management-dock-side-draft-ok')
   await mkdir(agent);await mkdir(project)
   upstream.listen(0,'127.0.0.1');await once(upstream,'listening')
   await writeFile(join(agent,'models.json'),JSON.stringify({providers:{fixture:{apiKey:'fixture',api:'openai-completions',

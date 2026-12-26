@@ -29,10 +29,10 @@ export class Catalog {
   private configured?: string
 
   /** 优先使用启动环境和有效配置，其次参考最近的实际模型；仅为新输入框提供初值。 */
-  preferred(history: Summary[]) {
-    const ids=new Set(this.models.map(m=>m.id))
+  preferred(history: Summary[],models=this.models) {
+    const ids=new Set(models.map(m=>m.id))
     const env=`${process.env.PI_PROVIDER}/${process.env.PI_MODEL}`
-    return [env,this.configured,...history.map(t=>t.model)].find(id=>id && ids.has(id)) ?? this.models[0]?.id
+    return [env,this.configured,...history.map(t=>t.model)].find(id=>id && ids.has(id)) ?? models[0]?.id
   }
 
   /** 目录读取失败或配置损坏时关闭新发送，不把旧凭据的可用性当作新授权；允许手工立即重试。 */

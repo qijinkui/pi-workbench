@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { getAgentDir, parseSessionEntries, SessionManager } from '@earendil-works/pi-coding-agent'
 import { levels, type Level, type Message, type Summary, type SyncInfo } from '../../packages/protocol'
 import { UserError } from './workbench'
+import { ProcessMeter } from './metrics'
 
 export const opaque=(value:string)=>createHash('sha256').update(value).digest('hex').slice(0,24)
 interface Source { path:string; cwd:string; session:string; info:Summary }
@@ -235,14 +236,38 @@ export class SessionIndex {
   load(id:string):Message[] {
     const manager=this.snapshot(this.verify(id))
     const out:Message[]=[]
-    for (const m of manager.buildSessionContext().messages) {
-      if (m.role!=='user' && m.role!=='assistant') continue
-      const body=text(m.content)
-      if (body) out.push({role:m.role,text:body})
-      if (m.role==='assistant' && Array.isArray(m.content)) {
-        for (const p of m.content) if (p.type==='toolCall') out.push({role:'tool',text:p.name})
+    let meter=new ProcessMeter(0)
+    // 投影与 SDK 活动上下文一致，保留 context_edit 的隐藏语义。按原始条目顺序归属独立用量，
+    // 避免投影把最新压缩摘要移动到开头后，费用错误归入最早一轮。被裁掉的分支不参与统计。
+    const visible=new Map(manager.buildSessionProjection().entries.map(e=>[e.sourceEntry.id,e.messages]))
+    for (const entry of manager.getBranch()) {
+      const projected=visible.get(entry.id)
+      if (!projected) continue
+      if ((entry.type==='usage'||entry.type==='compaction'||entry.type==='branch_summary') && entry.usage) {
+        meter.observe({role:entry.type,usage:entry.usage})
+      }
+      for (const m of projected) {
+        if (m.role==='user') {
+          meter.finish(out)
+          const body=text(m.content)
+          if (body) out.push({role:'user',text:body})
+          meter=new ProcessMeter(out.length,m.timestamp?Math.max(m.timestamp,meter.endedAt):undefined)
+          continue
+        }
+        meter.observe(m)
+        if (m.role!=='assistant' || !Array.isArray(m.content)) continue
+        // 工具之后的文本可能就是最终回答，不可将工具前后的文本拼起来再统一移到工具前面。
+        let body=''
+        const flush=()=>{if (body) out.push({role:'assistant',text:body});body=''}
+        for (const p of m.content) {
+          if (p?.type==='text' && typeof p.text==='string') body+=p.text
+          else if (p?.type==='toolCall') {flush();out.push({role:'tool',text:p.name})}
+          else if (p?.type==='thinking' && p.thinking) flush()
+        }
+        flush()
       }
     }
+    meter.finish(out)
     return out
   }
 }
