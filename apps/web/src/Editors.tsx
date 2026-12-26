@@ -1,6 +1,7 @@
 import {useState} from 'react'
 import type {Gateway,Preferences,ResourcePack,ServerSpec,SkillText} from '../../../packages/protocol'
 import {useText} from './locale'
+import {pair,UiError,type Feedback} from './feedback'
 
 export type Edit={index:number}&({kind:'skill';value:SkillText}|{kind:'server';value:ServerSpec}|{kind:'gateway';value:Gateway}|{kind:'pack';value:ResourcePack})
 export const emptyServer=():ServerSpec=>({name:'',target:'',transport:'stdio',enabled:false,args:[]})
@@ -12,15 +13,15 @@ const format=(pairs?:Record<string,string>)=>Object.entries(pairs??{}).map(([key
 function parse(raw:string){
   if(!raw.trim())return
   const pairs=raw.trim().split('\n').map(line=>{
-    const i=line.indexOf('=');if(i<=0)throw new Error('KEY=value')
+    const i=line.indexOf('=');if(i<=0)throw new UiError('请按 KEY=value 格式逐行填写。','Use KEY=value, one entry per line.')
     return [line.slice(0,i).trim(),line.slice(i+1)]
   })
-  if(new Set(pairs.map(([k])=>k)).size!==pairs.length)throw new Error('Duplicate key')
+  if(new Set(pairs.map(([k])=>k)).size!==pairs.length)throw new UiError('字段名重复。','Duplicate key.')
   return Object.fromEntries(pairs)
 }
 /** 插件仅接受声明式清单。草案可能被预览，在进入 React 之前也要校验可渲染字段，服务器另做完整校验。 */
 export function manifest(raw:string):ResourcePack {
-  const invalid=():never=>{throw new Error('Invalid plugin manifest')}
+  const invalid=():never=>{throw new UiError('插件清单无效，请检查名称、版本和资源字段。','Invalid plugin manifest. Check the name, version and resource fields.')}
   if(raw.length>196608)invalid()
   const p=JSON.parse(raw) as ResourcePack
   if(!p||typeof p.name!=='string'||typeof p.version!=='string'||!Array.isArray(p.skills)||!Array.isArray(p.servers)||
@@ -50,8 +51,8 @@ function replace<T>(items:T[]|undefined,index:number,value:T){const next=[...ite
 
 /** 编辑器本地保留尚未通过语法校验的输入；切换传输方式清空另一种协议的变量、地址及认证。 */
 export function Editor({initial,config,apply,cancel,project,installed}:{initial:Edit;config:Preferences;apply:(patch:Partial<Preferences>)=>void;cancel:()=>void;project:string;installed:{name:string}[]}) {
-  const {t,text}=useText()
-  const [data,set]=useState(initial),[error,fail]=useState('')
+  const {t,text,show}=useText()
+  const [data,set]=useState(initial),[error,fail]=useState<Feedback>('')
   const [raw,write]=useState(()=>initial.kind==='pack'?JSON.stringify(initial.value,null,2):initial.kind==='server'?format(initial.value.variables??initial.value.headers):'')
   const server=data.kind==='server'?data.value:undefined,g=data.kind==='gateway'?data.value:undefined,s=data.kind==='skill'?data.value:undefined
   function patch(value:Partial<ServerSpec>){if(data.kind==='server')set({...data,value:{...data.value,...value}})}
@@ -60,19 +61,23 @@ export function Editor({initial,config,apply,cancel,project,installed}:{initial:
   function submit(){
     const i=data.index
     try {
-      if(data.kind!=='pack'&&!data.value.name.trim())throw new Error(text('请填写名称','Name required'))
+      if(data.kind!=='pack'&&!data.value.name.trim())return fail(pair('请填写名称','Name required'))
       if(server){
-        if(!server.target.trim())throw new Error(text('请填写目标地址','Target required'))
+        if(!server.target.trim())return fail(pair('请填写目标地址','Target required'))
         const extra=parse(raw)
         apply({servers:replace(config.servers,i,{...server,...(server.transport==='stdio'?{variables:extra}:{headers:extra})})})
       }else if(g)apply({gateways:replace(config.gateways,i,g)})
       else if(s){
         const names=[...installed,...config.snippets.filter((_,n)=>n!==i),...config.packs?.flatMap(p=>p.skills)??[]]
-        if(s.name.length>64||!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(s.name)||names.some(n=>n.name===s.name))throw new Error(text('名称重复或格式无效，请更换名称。','Duplicate or invalid skill name.'))
-        if(!s.description.trim()||!s.body.trim())throw new Error(text('请填写描述与正文。','Enter a description and skill body.'))
+        if(s.name.length>64||!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(s.name)||names.some(n=>n.name===s.name))return fail(pair('名称重复或格式无效，请更换名称。','Duplicate or invalid skill name.'))
+        if(!s.description.trim()||!s.body.trim())return fail(pair('请填写描述与正文。','Enter a description and skill body.'))
         apply({snippets:replace(config.snippets,i,s)})
       }else apply({packs:replace(config.packs,i,manifest(raw))})
-    }catch(e){fail(e instanceof SyntaxError?'Invalid JSON':(e as Error).message)}
+    }catch(e){
+      // JSON 解析器可能把原始输入片段带入异常。只展示固定说明，保留用户正在修改的内容。
+      if(e instanceof UiError)fail(pair(e.zh,e.en))
+      else fail(e instanceof SyntaxError?pair('JSON 格式无效。','Invalid JSON.'):pair('请检查资源内容。','Check the resource fields.'))
+    }
   }
   const name=text('名称','Name')
   return <div className="settings-form">
@@ -91,8 +96,8 @@ export function Editor({initial,config,apply,cancel,project,installed}:{initial:
       </>:<>
         <label>{text('认证','Authentication')}<select name="auth" value={server.oauth??(server.bearerEnv!==undefined?'bearer':'none')} onChange={e=>{
           const v=e.target.value;patch({bearerEnv:v==='bearer'?'':undefined,oauth:v==='none'||v==='bearer'?undefined:v as ServerSpec['oauth'],metadataBase:undefined,issuerOrigin:undefined})
-        }}><option value="none">—</option><option value="bearer">Bearer · ENV</option>{['auto','dcr','cimd'].map(k=><option key={k} value={k}>OAuth · {k.toUpperCase()}</option>)}</select></label>
-        {server.bearerEnv!==undefined&&<label>Bearer ENV<input dir="ltr" name="bearerEnv" placeholder="PW_MCP_TOKEN" value={server.bearerEnv} onChange={e=>patch({bearerEnv:e.target.value})}/></label>}
+        }}><option value="none">—</option><option value="bearer">{text('Bearer · 环境变量','Bearer · Environment')}</option>{['auto','dcr','cimd'].map(k=><option key={k} value={k}>OAuth · {k.toUpperCase()}</option>)}</select></label>
+        {server.bearerEnv!==undefined&&<label>{text('Bearer 环境变量','Bearer environment variable')}<input dir="ltr" name="bearerEnv" placeholder="PW_MCP_TOKEN" value={server.bearerEnv} onChange={e=>patch({bearerEnv:e.target.value})}/></label>}
         {server.oauth&&<><label>{text('额外授权服务器源（可选）','Additional issuer origin (optional)')}<input dir="ltr" name="issuerOrigin" placeholder="https://auth.example.org" value={server.issuerOrigin??''} onChange={e=>patch({issuerOrigin:e.target.value||undefined})}/></label>
           {server.oauth!=='dcr'&&<label>CIMD · {text('自有客户端元数据目录','Own client metadata directory')}<input dir="ltr" name="metadataBase" value={server.metadataBase??''} onChange={e=>patch({metadataBase:e.target.value||undefined})}/></label>}</>}
       </>}
@@ -103,21 +108,21 @@ export function Editor({initial,config,apply,cancel,project,installed}:{initial:
     </>}
     {g&&<>
       <label>API<select name="api" value={g.api} onChange={e=>gateway({api:e.target.value as Gateway['api']})}>{['openai-completions','openai-responses','anthropic-messages'].map(a=><option key={a}>{a}</option>)}</select></label>
-      <label>Base URL<input dir="ltr" name="baseUrl" value={g.baseUrl} placeholder="https://example.org/v1" onChange={e=>gateway({baseUrl:e.target.value})}/></label>
-      <label>API Key · ENV<input dir="ltr" name="keyEnv" placeholder="PW_MODEL_KEY" value={g.keyEnv??''} onChange={e=>gateway({keyEnv:e.target.value||undefined})}/></label>
+      <label>{text('基础 URL','Base URL')}<input dir="ltr" name="baseUrl" value={g.baseUrl} placeholder="https://example.org/v1" onChange={e=>gateway({baseUrl:e.target.value})}/></label>
+      <label>{text('API 密钥环境变量','API key environment variable')}<input dir="ltr" name="keyEnv" placeholder="PW_MODEL_KEY" value={g.keyEnv??''} onChange={e=>gateway({keyEnv:e.target.value||undefined})}/></label>
       <small>{text('名称用小写字母、数字或连字符。只填专用变量名，不填写密钥；仅本地回环允许留空。','Lowercase ID. Enter the variable name, never the key. Only loopback may omit it.')}</small>
       {g.models.map((m,i)=>{
         const edit=(part:Partial<typeof m>)=>gateway({models:replace(g.models,i,{...m,...part})})
-        return <div className="model-fields" key={i}><label>Model ID<input name="modelId" value={m.id} onChange={e=>edit({id:e.target.value})}/></label>
-          {(['contextWindow','maxTokens'] as const).map(k=><label key={k}>{k}<input type="number" value={m[k]||''} onChange={e=>edit({[k]:Number(e.target.value)})}/></label>)}
-          <label><input type="checkbox" checked={m.reasoning} onChange={e=>edit({reasoning:e.target.checked})}/>Reasoning</label>
-          {g.models.length>1&&<button className="secondary" onClick={()=>gateway({models:g.models.filter((_,n)=>n!==i)})}>− Model</button>}</div>
+        return <div className="model-fields" key={i}><label>{text('模型 ID','Model ID')}<input name="modelId" value={m.id} onChange={e=>edit({id:e.target.value})}/></label>
+          {(['contextWindow','maxTokens'] as const).map(k=><label key={k}>{k==='contextWindow'?text('上下文上限','Context window'):text('输出上限','Max output tokens')}<input name={k} type="number" value={m[k]||''} onChange={e=>edit({[k]:Number(e.target.value)})}/></label>)}
+          <label><input type="checkbox" checked={m.reasoning} onChange={e=>edit({reasoning:e.target.checked})}/>{text('支持推理','Reasoning')}</label>
+          {g.models.length>1&&<button className="secondary" onClick={()=>gateway({models:g.models.filter((_,n)=>n!==i)})}>− {text('模型','Model')}</button>}</div>
       })}
-      <button className="secondary" onClick={()=>gateway({models:[...g.models,emptyGateway().models[0]]})}>+ Model</button>
+      <button className="secondary" onClick={()=>gateway({models:[...g.models,emptyGateway().models[0]]})}>+ {text('模型','Model')}</button>
     </>}
     {data.kind==='pack'&&<><label>{text('插件清单 · JSON','Plugin manifest · JSON')}<textarea name="manifest" dir="ltr" rows={14} value={raw} spellCheck={false} onChange={e=>write(e.target.value)}/></label>
       <small>{text('仅支持文本技能和 MCP 声明。首次安装和更新后默认关闭，核对命令后手动启用。','Only declarative skills and MCP. Review and enable after installation or update.')}</small></>}
-    {error&&<p role="alert">{error}</p>}
+    {error&&<p role="alert">{show(error)}</p>}
     <div className="setting-actions"><button className="secondary" onClick={cancel}>{t('cancel')}</button><button className="primary" onClick={submit}>{t('saveDraft')}</button></div>
   </div>
 }

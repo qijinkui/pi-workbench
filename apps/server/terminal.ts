@@ -39,9 +39,9 @@ export async function localCommand(cwd:string, turn:Turn) {
     throw new UserError('命令启动失败或超过 120 秒，请检查本地 Shell 与命令。')
   } finally {
     write(decoder.end())
-    if(truncated)append('notice','仅展示前 64 KiB 输出。')
+    if(truncated)append('notice','仅展示前 64 KiB 输出。',{kind:'problem'})
   }
   signal.throwIfAborted()
-  if (code!==0) throw new UserError(code===null?'命令异常结束':`退出码 ${code}`)
-  append('status','退出码 0')
+  if (code!==0) throw new UserError(code===null?'命令异常结束':{exit:code})
+  append('status','退出码 0',{kind:'exit',code:0})
 }

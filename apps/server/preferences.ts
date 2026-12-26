@@ -1,13 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, existsSync as fileExists, constants, fstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { levels, type Management, type Model, type Preferences, type ServerSpec, type SkillText, type ResourcePack } from '../../packages/protocol'
+import { levels, type Problem, type Management, type Model, type Preferences, type ServerSpec, type SkillText, type ResourcePack } from '../../packages/protocol'
 import { parseGateway, parseInterface, parseServer, validText } from './validation'
 import { UserError } from './workbench'
 
 const initial=():Preferences=>({disabledModels:[],disabledSkills:[],depths:{},servers:[],snippets:[]})
 const safe=validText
-function check(ok:unknown,message='工作台设置无效'):asserts ok { if (!ok) throw new UserError(message) }
+function check(ok:unknown,message:Problem='工作台设置无效'):asserts ok { if (!ok) throw new UserError(message) }
 const key=(s:string)=>s.toLowerCase().replaceAll('-','_')
 const unique=(list:string[])=>new Set(list).size===list.length
 

@@ -25,7 +25,7 @@ export function guardedTools(cwd: string, turn: Turn, enabled:(name:string)=>boo
       const allowed = await turn.approve?.(tool.name,args,cancel)
       cancel.throwIfAborted()
       if (!allowed || !enabled(tool.name)) {
-        turn.append('notice',`${tool.name} 未获批准，未执行`)
+        turn.append('notice',`${tool.name} 未获批准，未执行`,{kind:'denied',value:tool.name})
         throw new Error('Tool call not approved. Do not retry without an explicit user request.')
       }
       // customTools 边界将具体入参擦除为 unknown；由上面的同一份 schema 完成校验。

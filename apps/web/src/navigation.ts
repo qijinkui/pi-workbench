@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Level, Prompt, Receipt, Snapshot, Thread } from '../../../packages/protocol'
 import { api, useSessionValue } from './state'
+import {failure,pair,type Feedback} from './feedback'
 
 export type Location = { id?:string; project:string; draft?:string }
 export interface Draft { target:Location; text:string; requestId:string; attempted?:boolean; side?:boolean; revision?:string; choice:Selection }
@@ -24,7 +25,7 @@ export function useNavigation(initial:Snapshot,openSide:(project:string,id:strin
   const [drafts,save]=useSessionValue<Record<string,Draft>>('drafts',{})
   const [choices,setChoices]=useSessionValue<Record<string,{model:string;level:Level}>>('choices',{})
   const [pending,setPending]=useState(false)
-  const [problem,warn]=useState('')
+  const [problem,warn]=useState<Feedback>('')
   const version=useRef(0)
   const writing=useRef(false)
   const target=nav.history[nav.index]
@@ -76,9 +77,9 @@ export function useNavigation(initial:Snapshot,openSide:(project:string,id:strin
     try {
       const {id}=await lookup()
       if(id) accepted(id,generation)
-      else if(version.current===generation)warn('未查到受理回执。请核对任务和草稿后手动发送。')
+      else if(version.current===generation)warn(pair('未查到受理回执。请核对任务和草稿后手动发送。','No receipt found. Check the task and draft before sending manually.'))
     } catch {
-      if(version.current===generation)warn('暂时无法核对回执，草稿已保留。')
+      if(version.current===generation)warn(pair('暂时无法核对回执，草稿已保留。','Cannot verify the receipt yet. Your draft is preserved.'))
     } finally { writing.current=false;setPending(false) }
   }
   useEffect(()=>{
@@ -110,7 +111,7 @@ export function useNavigation(initial:Snapshot,openSide:(project:string,id:strin
     } catch (e) {
       const receipt=await lookup().catch(()=>undefined)
       if(receipt?.id) accepted(receipt.id,generation,undefined,posted?side:draft.side)
-      else if(version.current===generation) warn(`${(e as Error).message}。请先核对任务状态；原草稿已保留。`)
+      else if(version.current===generation) warn(failure(e,'请先核对任务状态；原草稿已保留。','Check the task status first. Your draft is preserved.'))
     } finally { writing.current=false;setPending(false);refresh() }
   }
   // 侧聊和主对话可能同时展示同一线程。用独立草稿键，统一由常驻导航层持有；切换或关闭标签不丢回执。

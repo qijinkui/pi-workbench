@@ -18,7 +18,13 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
     private var terminating = false
     private var smokeStatus: Int32 = 1
     private var ready = Data()
-    private let status = NSTextField(labelWithString: "正在启动 Pi Workbench…")
+    private let status = NSTextField(labelWithString: "")
+    // 服务可用前只能按系统语言显示启动提示。首个可信快照及后续切换才决定菜单，
+    // 不另写 UserDefaults 或在原生端重读 Pi 配置，避免与设置的版本锁和演示模式冲突。
+    private var chinese = Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") ?? true
+    private var receivedLanguage: String?
+    private var menuBar: NSMenu?
+    private func text(_ zh: String, _ en: String) -> String { chinese ? zh : en }
 
     /// 自检不展示或激活窗口；真实配置检查只读取数量。发送测试仅限演示或显式隔离的本地夹具。
     static func main() {
@@ -42,9 +48,9 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         let content = window.contentView!
         content.addSubview(status)
         NSLayoutConstraint.activate([status.centerXAnchor.constraint(equalTo: content.centerXAnchor), status.centerYAnchor.constraint(equalTo: content.centerYAnchor)])
+        configureMenu()
         if !smoke {
             UNUserNotificationCenter.current().delegate = self
-            configureMenu()
             window.makeKeyAndOrderFront(nil)
         } else {
             // WebKit 即使没有对外展示也需要实际的内容视图尺寸。
@@ -61,6 +67,7 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         } else { start(offline ? ["--demo"] : []) }
     }
 
+    /// 只更新展示文案，菜单命令、快捷键及项目授权边界不随语言变化。自测使用同一菜单树但不接管系统菜单栏。
     private func configureMenu() {
         let bar = NSMenu()
         func menu(_ name: String) -> NSMenu {
@@ -68,20 +75,23 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
             let result = NSMenu(title: name); item.submenu = result; return result
         }
         let app = menu("Pi Workbench")
-        app.addItem(withTitle: "关于 Pi Workbench", action: #selector(NSApp.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(withTitle: text("关于 Pi Workbench", "About Pi Workbench"), action: #selector(NSApp.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(.separator())
-        app.addItem(withTitle: "退出 Pi Workbench", action: #selector(NSApp.terminate(_:)), keyEquivalent: "q")
-        let file = menu("文件")
-        file.addItem(withTitle: "打开项目…", action: #selector(choose), keyEquivalent: "o").target = self
-        file.addItem(withTitle: "全部 Pi 会话", action: #selector(allSessions), keyEquivalent: "").target = self
-        file.addItem(withTitle: "离线演示", action: #selector(demo), keyEquivalent: "").target = self
-        file.addItem(withTitle: "重新载入", action: #selector(refresh), keyEquivalent: "r").target = self
-        file.addItem(withTitle: "关闭", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        let edit = menu("编辑")
-        for (name, command, key) in [("撤销","undo:","z"),("重做","redo:","Z"),("剪切","cut:","x"),("拷贝","copy:","c"),("粘贴","paste:","v"),("全选","selectAll:","a")] {
+        app.addItem(withTitle: text("退出 Pi Workbench", "Quit Pi Workbench"), action: #selector(NSApp.terminate(_:)), keyEquivalent: "q")
+        let file = menu(text("文件", "File"))
+        file.addItem(withTitle: text("打开项目…", "Open Project…"), action: #selector(choose), keyEquivalent: "o").target = self
+        file.addItem(withTitle: text("全部 Pi 会话", "All Pi Chats"), action: #selector(allSessions), keyEquivalent: "").target = self
+        file.addItem(withTitle: text("离线演示", "Offline Demo"), action: #selector(demo), keyEquivalent: "").target = self
+        file.addItem(withTitle: text("重新载入", "Reload"), action: #selector(refresh), keyEquivalent: "r").target = self
+        file.addItem(withTitle: text("关闭", "Close"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let edit = menu(text("编辑", "Edit"))
+        for (name, command, key) in [(text("撤销","Undo"),"undo:","z"),(text("重做","Redo"),"redo:","Z"),
+                                     (text("剪切","Cut"),"cut:","x"),(text("拷贝","Copy"),"copy:","c"),
+                                     (text("粘贴","Paste"),"paste:","v"),(text("全选","Select All"),"selectAll:","a")] {
             edit.addItem(withTitle: name, action: NSSelectorFromString(command), keyEquivalent: key)
         }
-        NSApp.mainMenu = bar
+        menuBar = bar
+        if !smoke { NSApp.mainMenu = bar }
     }
 
     /// 每次打开重新选择信任范围，不从上一次项目继承工具、指令或历史权限。取消面板不影响旧进程。
@@ -89,10 +99,13 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         guard !smoke, pending == nil, !terminating, window.attachedSheet == nil else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.allowsMultipleSelection = true
-        panel.message = "只选择可信目录。模型、授权与会话沿用本机 Pi 配置。"
-        let flags = [("--history", "显示 Pi 历史（续聊会派生副本）"), ("--tools", "启用逐次审批的编码工具（非沙箱）"),
-                     ("--resources", "加载技能及项目指令，内容可发给模型"), ("--worktrees", "包含这些仓库的全部已检出工作树"),
-                     ("--terminal", "启用本地终端（逐次审批，非交互 Bash）")]
+        panel.prompt = text("打开", "Open")
+        panel.message = text("只选择可信目录。模型、授权与会话沿用本机 Pi 配置。", "Choose trusted folders only. Models, credentials and chats use local Pi settings.")
+        let flags = [("--history", text("显示 Pi 历史（续聊会派生副本）", "Show Pi history (replies create copies)")),
+                     ("--tools", text("启用逐次审批的编码工具（非沙箱）", "Coding tools (approve each action, not sandboxed)")),
+                     ("--resources", text("加载技能及项目指令，内容可发给模型", "Load skills and project instructions (may be sent to the model)")),
+                     ("--worktrees", text("包含这些仓库的全部已检出工作树", "Include all checked-out worktrees of these repositories")),
+                     ("--terminal", text("启用本地终端（逐次审批，非交互 Bash）", "Local terminal (approve each command, non-interactive Bash)"))]
         let boxes = flags.map { NSButton(checkboxWithTitle: $0.1, target: nil, action: nil) }
         boxes.first?.state = .on
         let stack = NSStackView(views: boxes); stack.orientation = .vertical; stack.alignment = .leading
@@ -113,9 +126,10 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         guard !terminating, pending == nil else { return }
         guard child != nil else { start(arguments); return }
         let alert = NSAlert()
-        alert.messageText = "切换工作区？"
-        alert.informativeText = "将停止当前任务，关闭临时会话视图并丢弃未发送的草稿。已写入磁盘的变更不会回滚。"
-        alert.addButton(withTitle: "切换"); alert.addButton(withTitle: "取消")
+        alert.messageText = text("切换工作区？", "Switch workspace?")
+        alert.informativeText = text("将停止当前任务，关闭临时会话视图并丢弃未发送的草稿。已写入磁盘的变更不会回滚。",
+            "This stops current tasks, closes temporary chat views and discards unsent drafts. Changes on disk will not be rolled back.")
+        alert.addButton(withTitle: text("切换", "Switch")); alert.addButton(withTitle: text("取消", "Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         pending = arguments
         stop()
@@ -135,7 +149,7 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         env["TSX_DISABLE_CACHE"] = "1"; env["PI_SKIP_VERSION_CHECK"] = "1"
         process.environment = env
         process.standardInput = input; process.standardOutput = output; process.standardError = FileHandle.nullDevice
-        ready = Data(); status.stringValue = "正在启动 Pi Workbench…"; status.isHidden = false
+        ready = Data(); status.stringValue = text("正在启动 Pi Workbench…", "Starting Pi Workbench…"); status.isHidden = false
         output.fileHandleForReading.readabilityHandler = { [weak self, weak process] handle in
             let data = handle.availableData
             if data.isEmpty { handle.readabilityHandler = nil; return }
@@ -175,6 +189,7 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.userContentController.add(self, name: "openWorkspace")
+        config.userContentController.add(self, name: "workbenchLanguage")
         if !smoke { config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "workbenchAlerts") }
         config.userContentController.addUserScript(WKUserScript(source: "document.documentElement.dataset.desktop='true'", injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         let web = WKWebView(frame: window.contentView!.bounds, configuration: config)
@@ -188,9 +203,17 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.webView === view, message.frameInfo.isMainFrame, message.frameInfo.request.url == address,
-              message.name == "openWorkspace", message.body as? String == "choose" else { return }
-        choose()
+        // 子框架、已卸载的视图和任意菜单文案均不能进入原生层。语言同步不会触发选择器或进程切换。
+        guard let source = view, let address, message.webView === source, message.frameInfo.isMainFrame,
+              message.frameInfo.request.url == address, let value = message.body as? String else { return }
+        switch message.name {
+        case "openWorkspace" where value == "choose": choose()
+        case "workbenchLanguage" where ["zh-CN","zh-TW","en","ko","ru","ar"].contains(value):
+            receivedLanguage = value
+            let next = value.hasPrefix("zh-")
+            if chinese != next { chinese = next; configureMenu() }
+        default: return
+        }
     }
     /// 选择“始终”或手动测试时，前台也申请展示横幅。最终是否展示仍由 macOS 的通知与专注设置决定。
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
@@ -245,6 +268,7 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
         guard !smoke, webView === view, frame.isMainFrame, frame.request.url == address else { completionHandler(nil); return }
         let panel = NSOpenPanel(); panel.allowsMultipleSelection = false; panel.canChooseDirectories = false
+        panel.prompt = text("打开", "Open")
         panel.beginSheetModal(for: window) { result in completionHandler(result == .OK ? panel.urls : nil) }
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -260,21 +284,29 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
     /// 在真实 WebKit 中选择不同模型、发送、核对派生与回复。任何失败均由超时或退出码报告。
     private func probe(_ web: WKWebView) {
         let code: String
-        if fixture, let stage = ProcessInfo.processInfo.environment["PW_PREFERENCES_TEST"], ["save", "check"].contains(stage) {
-            // 同一隔离 HOME 两次完整启动，随机端口、Cookie 和 WebKit 存储均不同。只有首轮由 UI 保存设置。
+        if fixture, let stage = ProcessInfo.processInfo.environment["PW_PREFERENCES_TEST"], ["save", "check", "restore", "verify"].contains(stage) {
+            // 同一隔离 HOME 四次完整启动，保存英文、只读复验、切回中文、再只读复验。还须收到当前视图的语言桥消息。
+            let zh = stage == "restore" || stage == "verify"
+            let file = menuBar?.item(at: 1)?.submenu
+            let menuOK = receivedLanguage == (zh ? "zh-CN" : "en") && file?.title == (zh ? "文件" : "File") &&
+                file?.item(at: 0)?.title == (zh ? "打开项目…" : "Open Project…") && file?.item(at: 0)?.keyEquivalent == "o" &&
+                menuBar?.item(at: 2)?.submenu?.item(at: 3)?.title == (zh ? "拷贝" : "Copy")
             code = """
             (()=>{const q=s=>document.querySelector(s),root=document.documentElement,p=q('#prompt');
             if(!p||!q('.brand'))return 'loading';if(document.cookie.includes('pw_session='))return 'unsafe';
-            if(root.dataset.theme==='dark'&&root.dataset.palette==='pine'&&getComputedStyle(p).fontSize==='19px'&&
-               root.lang==='en'&&p.getAttribute('aria-label')==='Message'&&!p.spellcheck&&p.title===''&&
+            const zh=\(zh),menuOK=\(menuOK),stage='\(stage)';
+            if(menuOK&&root.dataset.theme==='dark'&&root.dataset.palette==='pine'&&getComputedStyle(p).fontSize==='19px'&&
+               root.lang===(zh?'zh-CN':'en')&&p.getAttribute('aria-label')===(zh?'消息':'Message')&&!p.spellcheck&&p.title===''&&
                root.dataset.motion==='reduce'&&getComputedStyle(p).fontWeight==='500'&&getComputedStyle(p).fontFamily.includes('Menlo')&&
                getComputedStyle(root).getPropertyValue('--chat-width')==='900px'&&!q('.context-limit')&&q('.send')?.title.includes('Ctrl')){
-              if('\(stage)'==='check'||q('.settings-notice'))return 'ok'}
-            if('\(stage)'==='check')return 'waiting';
+              if(['check','verify'].includes(stage)||q('.settings-notice')?.textContent===(zh?'设置已保存':'Settings saved'))return 'ok'}
+            if(['check','verify'].includes(stage))return 'waiting';
             const step=window.settingStep||0,click=s=>{const b=q(s);if(b&&!b.disabled){window.settingStep=step+1;b.click()}};
             const set=(name,value)=>{const el=q('[name='+name+']');if(!el)return;window.settingStep=step+1;
               Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value').set.call(el,value);
               el.dispatchEvent(new Event(el.tagName==='SELECT'?'change':'input',{bubbles:true}))};
+            if(zh){switch(step){case 0:click('.language-entry');break;case 1:set('language','zh-CN');break;
+              case 2:click('.settings footer .primary');break}return 'waiting'}
             switch(step){case 0:click('.sidebar footer button');break;case 1:set('language','en');break;
               case 2:click('[name=spellcheck]');break;case 3:click('[name=showContext]');break;
               case 4:set('sendKey','modifier');break;case 5:set('shortcut','followUp');break;case 6:click('[name=expanded]');break;
@@ -333,10 +365,11 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
             """
         } else {
         // 离线分支只操作合成数据，按可见控件推进。桌面包必须能打开并保存管理面板、打开工作区、
-        // 发送侧聊、关闭再找回侧聊草稿；不能仅以应用启动或网页加载作为安装成功的依据。
+        // 发送侧聊、关闭再找回侧聊草稿；再在模拟审批期间切换语言，核对控件身份而非只比两个页面的截图。
+        // 这段探针仅在 --smoke-test 操作离线服务。拒绝模拟审批，不在普通工作区触发任何授权或会话写入。
         code = """
         (()=>{const q=s=>document.querySelector(s), input=q('#prompt'), stage=window.pwStep||0;
-        if(!input || !q('.open-project') || !q('.brand')?.innerText.includes('离线演示'))return 'loading';
+        if(!input || !q('.open-project') || !/离线演示|Offline demo/.test(q('.brand')?.innerText))return 'loading';
         if(document.cookie.includes('pw_session='))return 'unsafe';
         const click=s=>{const b=q(s);if(b&&!b.disabled){window.pwStep=stage+1;b.click()}};
         const type=(e,v)=>{if(!e)return;window.pwStep=stage+1;
@@ -361,7 +394,28 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
           case 15:click('.sidebar .action:nth-of-type(4)');break;
           case 16:click('.draft-row .row');break;
           case 17:if(q('.side-compose textarea')?.value==='side-draft' && q('main .question')?.innerText==='desktop-smoke' &&
-            q('main .answer')?.innerText.includes('启动真实 Pi 服务') && q('.permission') && q('[aria-label="发送侧聊"]') && q('[aria-label="发送"]'))return 'ok';
+            q('main .answer')?.innerText.includes('启动真实 Pi 服务') && q('[aria-label="发送侧聊"]') && q('[aria-label="发送"]')){
+              window.pwStep++;q('.permission').dispatchEvent(new PointerEvent('pointerdown',{button:0,pointerType:'mouse',bubbles:true}))}break;
+          case 18:if(q('.menu .choice:nth-child(2)')?.textContent.includes('编码'))click('.menu .choice:nth-child(2)');break;
+          case 19:if(q('.permission.coding'))type(input,'demo-approval');break;
+          case 20:if(input.value==='demo-approval')click('main .send');break;
+          case 21:if(q('.approval pre'))type(input,'/main-草稿');break;
+          case 22:if(input.value==='/main-草稿' && q('.steer-action')?.disabled){
+            window.pwStep++;input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))}break;
+          case 23:if(q('.composer-wrap .notice')?.textContent.includes('排队')){
+            window.original=[input,q('.side-compose textarea'),q('.approval pre'),q('.approval pre').textContent];click('.language-entry')}break;
+          case 24:{const el=q('[name=language]');if(!el)break;window.original.push(el);window.pwStep++;
+            el.value='en';el.dispatchEvent(new Event('change',{bubbles:true}));break}
+          case 25:if(input.getAttribute('aria-label')==='消息'&&q('.settings footer small')?.textContent==='未保存')click('.settings footer .primary');break;
+          case 26:if(q('.settings-notice')?.textContent.includes('Settings saved')){
+            const [main,side,card,params,language]=window.original;
+            if(input!==main||side!==q('.side-compose textarea')||card!==q('.approval pre')||language!==q('[name=language]')||
+               card.textContent!==params||!params.includes('README.md')||main.value!=='/main-草稿'||side.value!=='side-draft')return 'unsafe';
+            if(q('.composer-wrap .notice')?.textContent.includes('Use Follow-up')&&q('[aria-label="Side message"]')&&
+               q('[aria-label="Message"]')&&q('.approval .secondary')?.textContent==='Deny')click('.modal [aria-label="Close"]')}break;
+          case 27:if(!q('.settings'))click('.approval .secondary');break;
+          case 28:if(!q('.approval')&&q('main .send')&&q('main .tools')?.textContent.includes('Demo denied')&&
+            q('.side-compose textarea')?.value==='side-draft'&&input.value==='/main-草稿')return 'ok';break;
         }
         return 'waiting'})()
         """
@@ -390,13 +444,15 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         stop()
     }
     private func discardView() {
+        receivedLanguage = nil
+        view?.configuration.userContentController.removeScriptMessageHandler(forName: "workbenchLanguage")
         view?.configuration.userContentController.removeScriptMessageHandler(forName: "openWorkspace")
         view?.configuration.userContentController.removeScriptMessageHandler(forName: "workbenchAlerts", contentWorld: .page)
         view?.stopLoading(); view?.removeFromSuperview(); view = nil; address = nil
     }
     /// 关闭管道让 Node 停止接单并取消运行。只对仍绑定的同一子进程设置退出上限，不匹配端口或进程名杀进程。
     private func stop() {
-        discardView(); status.isHidden = false; status.stringValue = "正在关闭工作区…"
+        discardView(); status.isHidden = false; status.stringValue = text("正在关闭工作区…", "Closing workspace…")
         try? pipe?.fileHandleForWriting.close(); pipe = nil
         guard let process = child else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self, weak process] in
@@ -419,7 +475,8 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         } else { failed() }
     }
     private func failed() {
-        status.isHidden = false; status.stringValue = "无法启动服务。请检查 Pi 配置，按 ⌘O 重新选择项目或从「文件」打开离线演示。"
+        status.isHidden = false; status.stringValue = text("无法启动服务。请检查 Pi 配置，按 ⌘O 重新选择项目或从「文件」打开离线演示。",
+            "Cannot start the service. Check Pi settings, press ⌘O to choose a project or select File → Offline Demo.")
         if smoke { finishSmoke(false) }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

@@ -62,7 +62,8 @@ it.each([true,false])('Steer 取消边界以真实 user 事件为准：交付=%s
   expect(()=>bench.start({...input,requestId:randomUUID(),delivery:'followUp'})).toThrow('已满')
   await bench.close()
   const rows=bench.snapshot(id).selected!.messages
-  expect(rows.filter(m=>m.text.includes('same'))).toEqual([{role:delivered?'user':'notice',text:delivered?'same':'未交付的引导：same'}])
+  expect(rows.filter(m=>m.text.includes('same'))).toEqual([delivered?{role:'user',text:'same'}:
+    {role:'notice',text:'未交付的引导：same',display:{kind:'steer',start:'未交付的引导：'.length}}])
   expect(rows.filter(m=>m.text.includes('未执行'))).toHaveLength(8)
 })
 

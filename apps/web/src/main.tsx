@@ -1,8 +1,9 @@
-import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ArrowRight, ChevronDown, FileDiff, Files as FileIcon, Folder, MessageSquare, PanelLeft, PanelRight, RefreshCw, Search, SquarePen, SquareTerminal, Trash2 } from 'lucide-react'
 import { defaults,type Snapshot } from '../../../packages/protocol'
-import { Interface,messages } from './locale'
+import { Interface,messages,useSystemLanguage } from './locale'
+import { heading,pair,syncWarning } from './feedback'
 import { useAppearance,useAlerts } from './interface'
 import { api, bootstrap, usePreference, useSessionValue, useWorkspace } from './state'
 import { selection, useNavigation, type Location } from './navigation'
@@ -37,7 +38,7 @@ function App({initial}:{initial:Snapshot}) {
   async function sync() {
     if (syncing) return
     setSyncing(true)
-    try {await api('refresh',{});refresh()} catch {warn(text('无法同步 Pi，请检查本地服务。','Cannot sync Pi. Check the local service.'))}
+    try {await api('refresh',{});refresh()} catch {warn(pair('无法同步 Pi，请检查本地服务。','Cannot sync Pi. Check the local service.'))}
     finally {setSyncing(false)}
   }
   const [width,resize]=usePreference<number|null>('width',null)
@@ -47,11 +48,17 @@ function App({initial}:{initial:Snapshot}) {
   const panelTo=(kind?:Pane)=>kind?layout.open(kind):layout.hide()
   const [previous]=usePreference<'steer'|'followUp'>('running-enter','steer')
   // 旧客户端偏好只在未迁移前读取。后续由进程快照同步，桌面换端口或新窗口不会恢复旧选项。
-  const ui=snapshot.ui??{...defaults,theme:theme==='light'||theme==='dark'?theme:'system',shortcut:previous==='followUp'?'followUp':'steer'}
-  const {t,text}=messages(ui)
+  // localStorage 可能来自旧格式或被手工编辑，不能让未知值进入下一次设置保存。
+  const fallback=useMemo<typeof defaults>(()=>({...defaults,theme:theme==='light'||theme==='dark'?theme:'system',
+    shortcut:previous==='followUp'?'followUp':'steer'}),[theme,previous])
+  const ui=snapshot.ui??fallback
+  useSystemLanguage(ui.language)
+  const {t,text,show:feedback,locale}=messages(ui)
+  // 系统语言切换时偏好仍为 system。只有偏好或实际语种变化才更新上下文，不让每次输入使 Markdown 缓存失效。
+  const context=useMemo(()=>({...ui}),[ui,locale])
   useAppearance(ui)
   const alerts=useAlerts(snapshot,ui,t)
-  const [dialog,show]=useState<Section|'search'|'drafts'>()
+  const [dialog,show]=useState<Section|'search'|'drafts'|'language'>()
   const [query,search]=useState('')
   const [pins,pin]=useSessionValue<string[]>('pins',[])
   const [aliases,rename]=useSessionValue<Record<string,string>>('aliases',{})
@@ -62,10 +69,14 @@ function App({initial}:{initial:Snapshot}) {
   const stale=!!draft && draft.revision!==current?.revision
   function edit(content:string) {
     // 切换中侧栏技能或文件面板仍可能可见。只有收到目标快照后，才知道该草稿应绑定哪个版本和模型。
-    if (id && !current) {warn(text('请等待会话加载后再插入内容。','Wait for the chat to load before inserting content.'));return}
+    if (id && !current) {warn(pair('请等待会话加载后再插入内容。','Wait for the chat to load before inserting content.'));return}
     navigation.edit(content,selected,current?.revision)
   }
-  const threads=snapshot.threads.map(t=>aliases[t.id]?{...t,title:aliases[t.id]}:t)
+  // 语言只影响标题的展示副本。用户别名与普通会话原文优先，不回写到磁盘或草稿。
+  const threads=snapshot.threads.map(item=>{
+    const title=aliases[item.id]||heading(item,text)
+    return title===item.title?item:{...item,title}
+  })
   const terminal=threads.find(t=>t.project===project.id && t.terminal)
   const inTerminal=!!id && id===terminal?.id
   const title=id?threads.find(t=>t.id===id)?.title:t('newChat')
@@ -81,7 +92,7 @@ function App({initial}:{initial:Snapshot}) {
   function beginSearch(){search('');show('search')}
   function addFile(name:string,content:string) {
     const combined=`${draft?.text??''}\n${name}\n\`\`\`\n${content}\n\`\`\`\n`
-    if(combined.length>60000){warn(text('引用后超过 60,000 字符，请缩短草稿','Shorten your draft to stay under 60,000 characters.'));panelTo(undefined);return}
+    if(combined.length>60000){warn(pair('引用后超过 60,000 字符，请缩短草稿','Shorten your draft to stay under 60,000 characters.'));panelTo(undefined);return}
     edit(combined);panelTo(undefined)
   }
   // 当前项目变化时重绑监听器；收起只影响当前项目，不修改其他项目已保存的标签。
@@ -112,16 +123,16 @@ function App({initial}:{initial:Snapshot}) {
   async function stop() {
     if(!id||!current?.runId)return
     try {await api(`stop/${encodeURIComponent(id)}/${current.runId}`,{});refresh()}
-    catch {warn(text('停止未确认，请刷新查看运行状态。','Stop unconfirmed. Refresh to check the task.'))}
+    catch {warn(pair('停止未确认，请刷新查看运行状态。','Stop unconfirmed. Refresh to check the task.'))}
   }
   const closeDialog=()=>show(undefined)
   const showSkills=()=>show('skills')
-  return <Interface.Provider value={ui}><div className={`app ${hidden?'collapsed':''} ${panel?'reviewing':''}`} style={width?{'--side':`${width}px`} as CSSProperties:undefined}>
+  return <Interface.Provider value={context}><div className={`app ${hidden?'collapsed':''} ${panel?'reviewing':''}`} style={width?{'--side':`${width}px`} as CSSProperties:undefined}>
     {!hidden && <><button className="scrim" aria-label={text('关闭侧边栏','Close sidebar')} onClick={()=>hide(true)}/>
       <Sidebar data={{...snapshot,threads}} active={target} open={open}
         back={nav.index?()=>{navigation.jump(nav.index-1);dismiss()}:undefined}
         next={nav.index+1<nav.history.length?()=>{navigation.jump(nav.index+1);dismiss()}:undefined}
-        collapse={()=>hide(true)} search={beginSearch} preferences={()=>show('general')} skills={showSkills}
+        collapse={()=>hide(true)} search={beginSearch} preferences={()=>show('general')} language={()=>show('language')} skills={showSkills}
         drafts={Object.keys(drafts).length} listDrafts={()=>show('drafts')}
         resize={x=>resize(Math.max(236,Math.min(480,x)))} pins={pins}
         toggle={item=>pin(pins.includes(item)?pins.filter(p=>p!==item):[...pins,item])} rename={(item,value)=>rename({...aliases,[item]:value})}/></>}
@@ -139,8 +150,8 @@ function App({initial}:{initial:Snapshot}) {
         <button className={`icon ${panel==='review'?'active':''}`} aria-label={text('查看变更','View changes')} aria-pressed={panel==='review'} title={text('查看变更','View changes')} onClick={()=>panelTo(panel==='review'?undefined:'review')}><FileDiff size={17}/></button></>}
         <button className={`icon ${panel?'active':''}`} aria-label={text('右侧工作区','Right panel')} aria-expanded={!!panel} title={text('右侧工作区 ⌘J','Right panel ⌘J')} onClick={layout.toggle}><PanelRight size={17}/></button>
       </header>
-      {snapshot.sync?.warning && <div className="sync-progress" role="status">{snapshot.sync.warning}</div>}
-      {!!(problem||error) && <div role="alert" className="banner">{problem||error}<button disabled={pending} onClick={()=>{warn('');void navigation.reconcile();refresh()}}>{draft?.attempted?text('核对回执','Check receipt'):t('reload')}</button></div>}
+      {snapshot.sync?.warning && <div className="sync-progress" role="status">{syncWarning(snapshot.sync,text)}</div>}
+      {!!(problem||error) && <div role="alert" className="banner">{feedback(problem||error)}<button disabled={pending} onClick={()=>{warn('');void navigation.reconcile();refresh()}}>{draft?.attempted?text('核对回执','Check receipt'):t('reload')}</button></div>}
       <div className={`stage ${!id?'welcome':''}`}>
         {!id ? <div className="heading">
           <h1>{t('welcome')}</h1>
@@ -165,7 +176,7 @@ function App({initial}:{initial:Snapshot}) {
         </div>}
       </div>
     </main>
-    {panel && <Dock key={project.id} companion={navigation.companion} layout={layout} project={project} data={snapshot} current={current} open={to=>{layout.hide();open(to)}} insert={addFile}
+    {panel && <Dock key={project.id} companion={navigation.companion} layout={layout} project={project} data={{...snapshot,threads}} current={current} open={to=>{layout.hide();open(to)}} insert={addFile}
       pending={pending||inTerminal||Boolean(id&&!current)} pick={picker?()=>picker.postMessage('choose'):undefined}/>}
     {dialog==='search' && <Modal title={text('搜索会话','Search chats')} close={closeDialog}>
       <div className="search"><Search size={17}/><input placeholder={text('搜索会话标题','Search titles')} value={query} onChange={e=>search(e.target.value)} onKeyDown={e=>{
@@ -187,7 +198,7 @@ function App({initial}:{initial:Snapshot}) {
         <button className="icon" disabled={pending} title={text('丢弃草稿','Discard draft')} aria-label={text('丢弃草稿','Discard draft')} onClick={()=>navigation.discard(k)}><Trash2 size={14}/></button>
       </div>)}</div>
     </Modal>}
-    {dialog && dialog!=='drafts' && dialog!=='search' && <Settings key={project.id} initial={dialog} close={closeDialog} refresh={refresh}
+    {dialog && dialog!=='drafts' && dialog!=='search' && <Settings key={project.id} initial={dialog==='language'?'general':dialog} languageEntry={dialog==='language'} close={closeDialog} refresh={refresh}
       data={snapshot} project={project} pick={picker?()=>picker.postMessage('choose'):undefined} reset={()=>resize(null)}
       insert={pending||inTerminal||Boolean(id&&!current)?undefined:name=>{
         edit(`/skill:${name} ${draft?.text?.replace(/^\/skill:\S+\s*/, '')??''}`);dismiss()
@@ -204,7 +215,13 @@ function Root() {
   const [initial,set]=useState<Snapshot>()
   const [failed,fail]=useState(false)
   useEffect(()=>{bootstrap().then(set).catch(()=>fail(true))},[])
+  // 第一个快照前尚不知道用户偏好，只使用系统语言。成功后由 App 接管，避免旧页面缓存越过服务边界。
+  const {locale,text}=messages({...defaults,language:'system'})
+  useLayoutEffect(()=>{
+    if(initial)return
+    document.documentElement.lang=locale;document.documentElement.dir=locale==='ar'?'rtl':'ltr'
+  },[initial,locale])
   if(initial)return <App initial={initial}/>
-  return <main className="startup">{failed?<button className="primary" onClick={()=>location.reload()}>连接失败，重新载入</button>:'正在连接 Pi Workbench…'}</main>
+  return <main className="startup">{failed?<button className="primary" onClick={()=>location.reload()}>{text('连接失败，重新载入','Connection failed. Reload')}</button>:text('正在连接 Pi Workbench…','Connecting to Pi Workbench…')}</main>
 }
 createRoot(document.getElementById('root')!).render(<Root/>)

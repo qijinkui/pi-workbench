@@ -31,6 +31,10 @@
 .settings-pane footer { flex:none; padding:12px 22px; border-top:1px solid var(--line) }
 .settings-notice,.settings-pane .notice,.setting-confirm { font-size:13px; max-height:34%; padding:10px 22px; overflow:auto; overflow-wrap:anywhere; background:var(--soft) }
 .settings-notice { color:var(--green) }
+/* 语言入口与设置共用同一版草案，不在窄侧栏挤掉当前语种。 */
+.sidebar footer .action { flex:1; min-width:0; overflow:hidden }
+.sidebar .language-entry { flex:none; color:var(--sub); margin-inline-end:4px }
+@media(max-width:760px) { .sidebar footer kbd { display:none } }
 .setting-confirm pre { white-space:pre-wrap; unicode-bidi:isolate }
 .setting-confirm .setting-actions { margin-top:12px }
 /* 多标签工作区独立伸缩。视口不足以容纳三栏时以抽屉覆盖，主会话和运行组件不卸载。 */

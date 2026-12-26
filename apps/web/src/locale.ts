@@ -1,4 +1,5 @@
-import {createContext,useContext} from 'react'
+import {createContext,useContext,useEffect,useState} from 'react'
+import type {Feedback} from './feedback'
 import {defaults,type InterfaceOptions} from '../../../packages/protocol'
 
 /** 只翻译产品文案。用户输入、批准参数、路径、模型与工具原文不走字典，避免按 DOM 文本替换损坏数据。 */
@@ -10,7 +11,8 @@ export const languageNames={system:'Auto', 'zh-CN':'简体中文',en:'English','
 export function detect(value:InterfaceOptions['language'],choices:readonly string[]):Locale {
   if(value!=='system')return value
   for(const tag of choices){
-    if(/^zh(-|$)/i.test(tag))return /^zh-(Hant|TW|HK|MO)/i.test(tag)?'zh-TW':'zh-CN'
+    // 文字系统优先于地区，地区要按完整子标签判断，不能把 zh-Mong-CN 误判为澳门地区。
+    if(/^zh(-|$)/i.test(tag))return /^zh-(Hant|TW|HK|MO)(-|$)/i.test(tag)?'zh-TW':'zh-CN'
     const match=locales.find(l=>l===tag.toLowerCase().split('-')[0]);if(match)return match
   }
   return 'en'
@@ -57,7 +59,19 @@ const words={
 export type Key=keyof typeof words
 /** 主要导航与设置按完整词条呈现。高级说明提供中英双语回退，不能把回退当成所有语种全文翻译。 */
 export function useText(){return messages(useContext(Interface))}
-export function messages(ui:InterfaceOptions){
-  const locale=detect(ui.language,navigator.languages),i=locales.indexOf(locale)
-  return {ui,locale,t:(name:Key)=>words[name][i],text:(zh:string,en:string)=>locale.startsWith('zh')?zh:en}
+export function messages(ui:InterfaceOptions,choices:readonly string[]=navigator.languages){
+  const locale=detect(ui.language,choices),i=locales.indexOf(locale)
+  const text=(zh:string,en:string)=>locale.startsWith('zh')?zh:en
+  return {ui,locale,t:(name:Key)=>words[name][i],text,show:(value:Feedback)=>value&&text(value.zh,value.en)}
+}
+
+/** 仅自动模式订阅系统语言变化。保留 ui.language=system，避免下一次保存把系统选择固化为当前语种。 */
+export function useSystemLanguage(language:InterfaceOptions['language']){
+  const [,update]=useState(0)
+  useEffect(()=>{
+    if(language!=='system')return
+    const changed=()=>update(n=>n+1)
+    window.addEventListener('languagechange',changed)
+    return ()=>window.removeEventListener('languagechange',changed)
+  },[language])
 }

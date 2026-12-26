@@ -1,3 +1,6 @@
+import type { Problem } from './feedback'
+export type { Problem }
+
 /** 浏览器与服务端的传输契约。Pi 历史路径、SDK 对象和凭据留在服务端，工作台管理数据只按需读取。 */
 export const levels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 export type Level = typeof levels[number]
@@ -8,10 +11,10 @@ export interface Project { id: string; name: string; branch: string | null; disc
 export interface Approval { id: string; name: string; params: string; escaped?: boolean; expires: number }
 export interface Model { id: string; name: string; provider: string; levels?: Level[]; preferred?: Level; context?: number }
 /** 外部状态只用于观察，不分配本进程 runId 或审批权；连接不可用不代表外部任务结束。 */
-export interface SyncInfo { scope: 'all' | 'project'; bridge: 'off' | 'connected' | 'unavailable'; unmatched?: number; warning?: string }
+export interface SyncInfo { scope: 'all' | 'project'; bridge: 'off' | 'connected' | 'unavailable'; unmatched?: number; warning?: string; skipped?:number; issue?:Problem }
 export interface Summary {
   id: string; project: string; title: string; updated: number; phase: Phase; runId?: string
-  waiting?: boolean; model?: string; level?: Level; started?: number; terminal?: boolean
+  waiting?: boolean; model?: string; level?: Level; started?: number; terminal?: boolean; untitled?:boolean
   revision?: string; external?: 'running' | 'waiting' | 'subagents'; forked?: boolean
 }
 /** 只传聚合值，不传思考正文和工具结果。过程金额与含最终回复的合计分开，缺测不冒充零费用。 */
@@ -19,7 +22,9 @@ export interface Metrics {
   messages:number; calls:number; durationMs?:number; cost:number; totalCost:number; partialCost?:boolean; partialTokens?:boolean
   input:number; output:number; cacheRead:number; cacheWrite:number; span:number; answer:boolean
 }
-export interface Message { role: 'user' | 'assistant' | 'tool' | 'notice' | 'output' | 'status'; text: string; metrics?:Metrics }
+/** 仅服务端生成的提示带标记。保留旧版 text，参数取自原本可见的值，不从正文反解析用户输入。 */
+export type Display = {kind:'problem'} | {kind:'exit';code:number} | {kind:'steer'|'followUp';start:number} | {kind:'denied'|'incomplete';value:string} | {kind:'demo';en:string}
+export interface Message { role: 'user' | 'assistant' | 'tool' | 'notice' | 'output' | 'status'; text: string; metrics?:Metrics; display?:Display }
 /** 只允许明确列出的变量名引用，不把当前进程环境、OAuth 令牌或供应商密钥返回到设置页。 */
 export interface ServerSpec {
   name:string; enabled:boolean; transport:'stdio'|'http'; target:string; args:string[]

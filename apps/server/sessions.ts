@@ -112,8 +112,9 @@ async function inspect(path:string,version:string,roots:string[],signal:AbortSig
     // 优先保留用户明确选择的虚拟模型，而非其后端某次路由的物理模型。
     if (m.role==='assistant' && !model && m.provider && m.model) model=`${m.provider}/${m.model}`
   }
-  const title=(manager.getSessionName() || first || 'Pi 会话').slice(0,60)
-  return {path,cwd,session,info:{id:`pi:${opaque(JSON.stringify([cwd,path,session]))}`,project:opaque(cwd),title,
+  // 同名的真实标题不能被当成占位符翻译，只有确实缺少名称和首条输入时才打标。
+  const name=manager.getSessionName() || first
+  return {path,cwd,session,info:{id:`pi:${opaque(JSON.stringify([cwd,path,session]))}`,project:opaque(cwd),title:(name||'Pi 会话').slice(0,60),...(!name&&{untitled:true}),
     updated:Number(stat.mtimeMs),phase:'done',revision:version,model,level,forked:!!manager.getHeader()?.parentSession}}
 }
 
@@ -186,7 +187,7 @@ export class SessionIndex {
     this.history=history.sort((a,b)=>b.updated-a.updated)
     this.sync={scope:this.sync.scope,bridge:!this.port?'off':active?'connected':'unavailable',
       unmatched:active && !this.roots.length?active.size-matched.size:undefined,
-      warning:skipped?`有 ${skipped} 项会话或目录暂时无法读取，将自动重试。`:undefined}
+      skipped:skipped||undefined,warning:skipped?`有 ${skipped} 项会话或目录暂时无法读取，将自动重试。`:undefined}
   }
 
   cwd(id:string) { return this.byId.get(id)?.cwd }

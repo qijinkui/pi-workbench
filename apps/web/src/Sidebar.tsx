@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react'
-import { ChevronDown, ChevronLeft, ChevronRight, Ellipsis, Folder, FolderOpen, ListFilter, LoaderCircle, PanelLeft, Pencil, Pi, Pin, PinOff, Plus, Search, Settings, SquarePen } from 'lucide-react'
+import { ChevronDown, ChevronLeft, ChevronRight, Ellipsis, Folder, FolderOpen, ListFilter, LoaderCircle, Languages, PanelLeft, Pencil, Pi, Pin, PinOff, Plus, Search, Settings, SquarePen } from 'lucide-react'
 import { busy, type Snapshot, type Summary } from '../../../packages/protocol'
 import { Choice, Modal, Popup } from './components'
-import {useText} from './locale'
+import {languageNames,useText} from './locale'
 
 /** 同一语言的列表复用格式化器，不在每次流式更新时逐条创建 Intl 实例。 */
 function elapsed(ms:number,clock:Intl.RelativeTimeFormat) {
@@ -13,13 +13,13 @@ function elapsed(ms:number,clock:Intl.RelativeTimeFormat) {
 type Navigation = { id?: string; project: string }
 interface Props {
   data: Snapshot; active: Navigation; open: (target: Navigation) => void
-  back?: () => void; next?: () => void; collapse: () => void; search: () => void; preferences: () => void
+  back?: () => void; next?: () => void; collapse: () => void; search: () => void; preferences: () => void; language: () => void
   drafts: number; listDrafts: () => void; skills: () => void
   resize: (x: number) => void; pins: string[]; toggle: (id: string) => void; rename: (id: string, name: string) => void
 }
 
 /** 项目折叠、运行筛选和置顶只影响导航视图，不改变底层会话或执行顺序。 */
-export function Sidebar({ data, active, open, back, next, collapse, search, preferences, resize, pins, toggle, rename, drafts, listDrafts, skills }: Props) {
+export function Sidebar({ data, active, open, back, next, collapse, search, preferences, language, resize, pins, toggle, rename, drafts, listDrafts, skills }: Props) {
   const {t,text,locale}=useText()
   const clock=useMemo(()=>new Intl.RelativeTimeFormat(locale,{numeric:'auto',style:'narrow'}),[locale])
   const [folded, fold] = useState<string[]>([])
@@ -72,7 +72,8 @@ export function Sidebar({ data, active, open, back, next, collapse, search, pref
         </section>
       })}
     </nav>
-    <footer><button className="row action" onClick={preferences}><Settings/>{t('settings')}<kbd>⌘ ,</kbd></button></footer>
+    <footer><button className="row action" onClick={preferences}><Settings/>{t('settings')}<kbd>⌘ ,</kbd></button>
+      <button className="chip language-entry" title={t('language')} aria-label={`${t('language')} · ${languageNames[locale]}`} onClick={language}><Languages size={15}/>{languageNames[locale]}</button></footer>
     <div className="grip" role="separator" aria-label={text('调整侧边栏','Resize sidebar')} aria-orientation="vertical"
       onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)}
       onPointerMove={e => { if(e.currentTarget.hasPointerCapture(e.pointerId)) resize(document.dir==='rtl'?innerWidth-e.clientX:e.clientX) }}/>

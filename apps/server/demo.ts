@@ -58,7 +58,8 @@ export function demoDriver(): Driver {
       onSteer?.(async()=>{pending=true})
       if (input.access==='coding'&&!store.read().config.disabledTools?.includes('read')) {
         const ok = await approve?.('演示 · read',JSON.stringify({path:'README.md'},null,2),signal)
-        append('tool',ok ? '演示已允许 · README.md' : '演示已拒绝 · README.md')
+        append('tool',ok ? '演示已允许 · README.md' : '演示已拒绝 · README.md',
+          {kind:'demo',en:ok?'Demo approved · README.md':'Demo denied · README.md'})
       }
       const reply = '这是**离线演示**，没有调用模型或更改文件。\n\n你可以切换会话、查看右侧示例变更，或用 `pnpm start` 启动真实 Pi 服务。'
       for (const chunk of reply.match(/.{1,3}|\n/g) ?? []) {

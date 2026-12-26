@@ -39,6 +39,8 @@ small { font-size:12px }
 .active { background:var(--active) }
 .red,.notice,.banner { color:var(--red) }
 .notice,.banner { font-size:13px; padding:8px 12px }
+/* 未交付的引导与排队消息按纯文本展示；保留换行和缩进，长行不能撑破窄屏。 */
+article .notice { white-space:pre-wrap; overflow-wrap:anywhere }
 .banner { display:flex; gap:12px; justify-content:center }
 .banner button { text-decoration:underline }
 .green { color:var(--green) }

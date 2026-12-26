@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowUp, Square, SquareTerminal } from 'lucide-react'
 import { busy, type Thread } from '../../../packages/protocol'
 import { api } from './state'
+import {useText} from './locale'
+import {failure,line,type Feedback} from './feedback'
 
 /**
  * 独立的单次命令输入区。发起请求只生成审批，不执行命令；不把命令作为普通消息发给模型。
@@ -10,7 +12,8 @@ import { api } from './state'
 export function Terminal({thread,stop,refresh}:{thread:Thread;stop:()=>void;refresh:()=>void}) {
   const [text,setText]=useState('')
   const [pending,setPending]=useState(false)
-  const [problem,warn]=useState('')
+  const {text:tr,show}=useText()
+  const [problem,warn]=useState<Feedback>('')
   const requestId=useRef('')
   const log=useRef<HTMLDivElement>(null)
   const follow=useRef(true)
@@ -24,7 +27,7 @@ export function Terminal({thread,stop,refresh}:{thread:Thread;stop:()=>void;refr
     try {
       await api(`terminal/${encodeURIComponent(thread.id)}`,{text,requestId:requestId.current})
       follow.current=true;setText('')
-    } catch(e) {warn(`${(e as Error).message}。请核对当前命令；重复提交相同请求不会重复执行。`)}
+    } catch(e) {warn(failure(e,'请核对当前命令；重复提交相同请求不会重复执行。','Check the current command. Resubmitting the same request will not run it twice.'))}
     finally {setPending(false);refresh()}
   }
   return <>
@@ -32,21 +35,21 @@ export function Terminal({thread,stop,refresh}:{thread:Thread;stop:()=>void;refr
       const el=e.currentTarget;follow.current=el.scrollHeight-el.clientHeight-el.scrollTop<48
     }}>
       <div className="column">
-        <small>每次从项目目录启动新的 Bash，最长 120 秒。输出仅保留最近一次，不发送给模型。</small>
-        {thread.messages.map(({role,text},i)=><pre key={i} className={role==='notice'?'red':role==='status'?'green':''}>{role==='user'?'$ ':''}{text}</pre>)}
-        {running && <small>{thread.waiting?'等待确认…':thread.phase==='stopping'?'正在停止…':'正在运行…'}</small>}
-        {thread.phase==='stopped' && <small>命令已停止</small>}
+        <small>{tr('每次从项目目录启动新的 Bash，最长 120 秒。输出仅保留最近一次，不发送给模型。','Each command runs in a new Bash process in the project directory for up to 120 seconds. Only the latest output is kept. Nothing is sent to the model.')}</small>
+        {thread.messages.map((m,i)=><pre key={i} className={m.role==='notice'?'red':m.role==='status'?'green':''}>{m.role==='user'?'$ ':''}{line(m,tr)}</pre>)}
+        {running && <small>{thread.waiting?tr('等待确认…','Waiting for approval…'):thread.phase==='stopping'?tr('正在停止…','Stopping…'):tr('正在运行…','Running…')}</small>}
+        {thread.phase==='stopped' && <small>{tr('命令已停止','Command stopped')}</small>}
       </div>
     </div>
     <div className="terminal-input column">
-      {problem && <div role="alert" className="notice">{problem}</div>}
+      {problem && <div role="alert" className="notice">{show(problem)}</div>}
       <form onSubmit={e=>{e.preventDefault();void submit()}}>
         <SquareTerminal size={17}/>
-        <input aria-label="本地命令" placeholder="输入命令，回车后逐次审批" autoComplete="off" spellCheck={false}
+        <input aria-label={tr('本地命令','Local command')} placeholder={tr('输入命令，回车后逐次审批','Enter a command, then press Enter to request approval')} autoComplete="off" spellCheck={false}
           value={text} maxLength={8192} readOnly={pending||running} onChange={e=>{setText(e.target.value);requestId.current=crypto.randomUUID();warn('')}}
           onKeyDown={e=>{if(e.key==='Enter' && (e.repeat||e.nativeEvent.isComposing||e.nativeEvent.keyCode===229))e.preventDefault()}}/>
-        {running?<button type="button" className="send" aria-label="停止命令" disabled={thread.phase==='stopping'} onClick={stop}><Square size={12} fill="currentColor"/></button>:
-          <button className="send" aria-label="请求运行" disabled={pending||!text.trim()}><ArrowUp size={17}/></button>}
+        {running?<button type="button" className="send" aria-label={tr('停止命令','Stop command')} disabled={thread.phase==='stopping'} onClick={stop}><Square size={12} fill="currentColor"/></button>:
+          <button className="send" aria-label={tr('请求运行','Request approval')} disabled={pending||!text.trim()}><ArrowUp size={17}/></button>}
       </form>
     </div>
   </>

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { busy, levels, type Message, type Model, type Page, type Project, type Prompt, type Review, type Snapshot, type Summary, type SyncInfo, type Thread } from '../../packages/protocol'
+import { busy, levels, type Problem, type Display, type Message, type Model, type Page, type Project, type Prompt, type Review, type Snapshot, type Summary, type SyncInfo, type Thread } from '../../packages/protocol'
 import { ApprovalGate } from './approval'
 import { ProcessMeter, type Observation } from './metrics'
 import type { management } from './management'
@@ -9,7 +9,7 @@ type Steer=(text:string)=>Promise<void>
 /** 驱动只能向自己的轮次追加展示数据，不能持有浏览器连接或绕过工具审批。 */
 export interface Turn {
   id: string; input: Prompt; signal: AbortSignal; source?: {id:string; revision:string}
-  append: (role: Message['role'], text: string) => void
+  append: (role: Message['role'], text: string, display?:Display) => void
   onSteer?:(handler:Steer|undefined)=>void; steered?:()=>void; measure?:(message:Observation)=>void
   approve?: (name: string, params: string, signal: AbortSignal) => Promise<boolean>
 }
@@ -29,7 +29,16 @@ export interface Driver {
 
 /** 仅向客户端返回可公开的固定错误；不回传上游凭据、路径和请求信息。 */
 export class UserError extends Error {
-  constructor(message: string, readonly status = 400) { super(message) }
+  constructor(readonly reason:Problem|{exit:number}, readonly status = 400) {
+    super(typeof reason==='string'?reason:`退出码 ${reason.exit}`)
+  }
+}
+
+/** 失败、停止和 SDK 拒收都保留未交付原文。先按语义标记再拼旧版展示文本，不按冒号切分输入。 */
+function undelivered(kind:'steer'|'followUp',value:string):Message {
+  // 前后端均以 UTF-16 码元计算偏移。只传一次正文，避免长队列在每次轮询时再次序列化全部输入。
+  const prefix=kind==='steer'?'未交付的引导：':'未执行的追加消息：'
+  return {role:'notice',text:prefix+value,display:{kind,start:prefix.length}}
 }
 interface Job {
   runId: string; controller: AbortController; done: Promise<void>; gate: ApprovalGate
@@ -219,7 +228,7 @@ export class Workbench {
         void job.steer(input.text).catch(()=>{
           if (this.jobs.get(id)!==job || job.steering!==input) return
           job.steering=undefined
-          this.transcripts.get(id)!.push({role:'notice',text:`未交付的引导：${input.text}`})
+          this.transcripts.get(id)!.push(undelivered('steer',input.text))
           this.changed()
         })
       } else {
@@ -242,7 +251,7 @@ export class Workbench {
         const source={id,revision:info.revision}
         id=randomUUID()
         this.forks.set(id,source)
-        this.threads.set(id,{id,project:info.project,title:info.title,updated:Date.now(),phase:'running',forked:true})
+        this.threads.set(id,{id,project:info.project,title:info.title,untitled:info.untitled,updated:Date.now(),phase:'running',forked:true})
         this.transcripts.set(id,[...messages])
       } else if (info) {
         // 终端仅保留最近一次输出，旧命令不写历史、不参与消息排队。
@@ -281,11 +290,11 @@ export class Workbench {
       else this.dropAlert(this.alerts.findIndex(e=>e.thread===id&&e.kind==='attention'))
       this.changed()
     })
-    const append: Turn['append'] = (role, text) => {
+    const append: Turn['append'] = (role, text, display) => {
       if (!text || signal.aborted || thread.runId !== runId) return
       const last = messages.at(-1)
       if (last?.role===role && ((role==='assistant'&&!freshAssistant)||role==='output')) last.text += text
-      else messages.push({role,text})
+      else messages.push({role,text,...(display&&{display})})
       if (role==='assistant') freshAssistant=false
       this.changed()
     }
@@ -310,18 +319,20 @@ export class Workbench {
       thread.phase = 'done'
     }).catch(error => {
       thread.phase = 'failed'
-      append('notice',error instanceof UserError ? error.message : '本次执行失败。请检查 Pi 模型授权、网络和项目配置。')
+      // 未知异常继续脱敏；不允许把上游错误、路径或授权信息作为翻译参数发到前端。
+      const failure=error instanceof UserError?error:new UserError('本次执行失败。请检查 Pi 模型授权、网络和项目配置。')
+      append('notice',failure.message,typeof failure.reason==='string'?{kind:'problem'}:{kind:'exit',code:failure.reason.exit})
     }).finally(() => {
       gate.cancel()
       meter.finish(messages,Date.now())
-      if (job.steering) messages.push({role:'notice',text:`未交付的引导：${job.steering.text}`})
+      if (job.steering) messages.push(undelivered('steer',job.steering.text))
       if (signal.aborted) thread.phase = 'stopped'
       thread.updated = Date.now()
       this.jobs.delete(id)
       delete thread.runId
       if(thread.phase!=='stopped')this.notify(thread,'completion')
       if (queue.length && !this.closing && thread.phase==='done') this.launch(id,queue.shift()!,queue)
-      else for (const queued of queue) messages.push({role:'notice',text:`未执行的追加消息：${queued.text}`})
+      else for (const queued of queue) messages.push(undelivered('followUp',queued.text))
       this.changed()
     })
     const job:Job={runId,controller,done,gate,coding:input.access==='coding',queue}

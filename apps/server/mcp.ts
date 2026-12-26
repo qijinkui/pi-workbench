@@ -43,7 +43,7 @@ async function connected<T>(server:ServerSpec,cwd:string,signal:AbortSignal,run:
   if(server.oauth&&!generation)throw new UserError('请先登录 MCP 服务',409)
   authorize?.()
   const deadline=AbortSignal.any([signal,AbortSignal.timeout(10000)])
-  const client=new McpClient({name:'pi-workbench',version:'0.5.0',connectTimeoutMs:4000,requestTimeoutMs:6000})
+  const client=new McpClient({name:'pi-workbench',version:'0.5.1',connectTimeoutMs:4000,requestTimeoutMs:6000})
   const transport=server.transport==='stdio' ? new StdioTransport({command:server.target,args:server.args,cwd:directory(cwd,server.cwd),
     inheritEnv:false,env:{...values(server.variables),PATH:'/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin'},maxMessageBytes:1048576,maxStderrBytes:2048,closeTimeoutMs:750}) :
     new StreamableHttpTransport({url:server.target,headers:headers(server,generation),openGetStream:false,maxMessageBytes:1048576,reconnect:{maxRetries:0},

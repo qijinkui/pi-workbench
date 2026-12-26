@@ -148,13 +148,17 @@ exec git "$@"
       }
       const no=await runCommand('printf denied',false)
       assert(!no.messages.some(m=>m.role==='output'))
-      const nonzero=await runCommand('printf fail; exit 7',true)
+      // 输出和退出状态故意同文。翻译必须依赖状态来源，不能搜索替换命令输出。
+      const nonzero=await runCommand("printf '退出码 7'; exit 7",true)
       assert.equal(nonzero.phase,'failed')
       assert.equal(nonzero.messages.at(-1)?.text,'退出码 7')
+      assert.deepEqual(nonzero.messages.at(-1)?.display,{kind:'exit',code:7})
+      assert(nonzero.messages.some(m=>m.role==='output'&&m.text==='退出码 7'&&!m.display))
       const command=await runCommand('node --test order.test.mjs',true)
       assert.equal(command.phase,'done')
       assert(command.messages.some(m=>m.role==='output' && m.text.includes('order-ok')))
       assert.equal(command.messages.at(-1)?.text,'退出码 0')
+      assert.deepEqual(command.messages.at(-1)?.display,{kind:'exit',code:0})
       assert.equal(count,before,'终端不应向模型发请求')
       delete process.env.PW_MODEL_MARKER;delete process.env.PW_MCP_MARKER
       assert.equal(test().status,0)

@@ -1,10 +1,10 @@
 import { isAbsolute } from 'node:path'
-import { defaults, languages, palettes, type Gateway, type InterfaceOptions, type ServerSpec } from '../../packages/protocol'
+import { defaults, languages, palettes, type Problem, type Gateway, type InterfaceOptions, type ServerSpec } from '../../packages/protocol'
 import { UserError } from './workbench'
 
 /** 写入和每次重读共用同一边界。拒绝不可见字符，防止控件或审批文字与真实目标不一致。 */
 export const validText=(s:unknown,n=256):s is string=>typeof s==='string' && !!s.trim() && s.length<=n && !/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/u.test(s)
-function check(ok:unknown,message:string):asserts ok {if(!ok)throw new UserError(message)}
+function check(ok:unknown,message:Problem):asserts ok {if(!ok)throw new UserError(message)}
 const int=(v:number,min:number,max:number)=>Number.isSafeInteger(v)&&v>=min&&v<=max
 
 /** 只允许普通字体名列表，不接受 CSS 片段。逐字段检查，普通快照永远不夹带未知配置键。 */

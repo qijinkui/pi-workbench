@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Snapshot } from '../../../packages/protocol'
+import {failure,responseError,UiError,type Feedback} from './feedback'
 
 // 当前文档生命周期内只接受首个服务实例，重连不会自动把旧草稿或权限移交给新进程。
 let instance: string | undefined
@@ -11,7 +12,7 @@ export async function api<T>(path: string, body?: unknown, signal?: AbortSignal)
     headers: { 'x-workbench': '1', ...(instance ? { 'x-workbench-instance': instance } : {}),
       ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
     body: JSON.stringify(body) })
-  if (!result.ok) throw new Error((await result.json()).error || '请求失败')
+  if (!result.ok) throw responseError((await result.json()).error)
   return result.status === 204 ? undefined as T : result.json()
 }
 
@@ -21,7 +22,7 @@ export async function api<T>(path: string, body?: unknown, signal?: AbortSignal)
  */
 export function useWorkspace(id: string | undefined, initial: Snapshot) {
   const [snapshot, setSnapshot] = useState<Snapshot>(initial)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<Feedback>('')
   const [connected, setConnected] = useState(false)
   const refresh = useRef(() => {})
   useEffect(() => {
@@ -38,11 +39,11 @@ export function useWorkspace(id: string | undefined, initial: Snapshot) {
           const next = await api<Snapshot>(`state${id ? `?thread=${encodeURIComponent(id)}` : ''}`, undefined, signal)
           if (!signal.aborted) {
             instance ??= next.instance
-            if (instance !== next.instance) throw new Error('服务实例已变更，请重新加载页面')
+            if (instance !== next.instance) throw new UiError('服务实例已变更，请重新加载页面','Service instance changed. Reload the page.')
             setSnapshot(next); setError('')
           }
         } catch (e) {
-          if (!signal.aborted) setError(e instanceof Error ? e.message : '读取失败')
+          if (!signal.aborted) setError(failure(e))
         }
       } while (dirty && !signal.aborted)
       reading = false

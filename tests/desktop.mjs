@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { appendFile, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -150,6 +150,7 @@ try {
   const {stdout}=await exec(join(app,'Contents/MacOS/Workbench'),['--smoke-test'],{env,cwd:home,timeout:40000})
   assert(stdout.includes('desktop-webkit-smoke-ok'))
   console.log('desktop-management-dock-side-draft-ok')
+  console.log('desktop-language-mounted-approval-ok')
   await mkdir(agent);await mkdir(project)
   upstream.listen(0,'127.0.0.1');await once(upstream,'listening')
   await writeFile(join(agent,'models.json'),JSON.stringify({providers:{fixture:{apiKey:'fixture',api:'openai-completions',
@@ -194,21 +195,27 @@ try {
     await live.catch(()=>{})
   }
   assert.equal(requests,2)
-  // 两次完全独立的桌面进程，不复用端口、WebKit 存储或 HTTP 票据。第二次只读 UI 与持久化结果。
+  // 两种语言各自保存、冷启动复验。四个进程仅共享测试 HOME，不复用端口、WebKit 存储或 HTTP 票据。
+  // 启动自检还核对来自主框架的语言消息、菜单树标题与快捷键，不能只看 DOM 的 lang。
   let saved
-  for(const step of ['save','check']) {
+  for(const step of ['save','check','restore','verify']) {
+    const language=step==='restore'||step==='verify'?'zh-CN':'en'
     const result=await exec(join(app,'Contents/MacOS/Workbench'),['--fixture-test'],{
       env:{...env,PW_FIXTURE_ID:nonce,PW_FIXTURE_PORT:String(upstream.address().port),PW_PREFERENCES_TEST:step},cwd:home,timeout:40000})
     assert(result.stdout.includes('desktop-webkit-smoke-ok'))
-    const body=await readFile(join(agent,'workbench-v2.json'),'utf8'),{ui}=JSON.parse(body)
+    const file=join(agent,'workbench-v2.json'),body=await readFile(file,'utf8'),{ui}=JSON.parse(body)
+    // 只比正文不能发现同内容原子替换；代次变化会让其他窗口的设置 revision 失效。
+    const {dev,ino,ctimeNs}=await stat(file,{bigint:true})
     // 明暗配色必须分别落盘。页面另核对深色生效值、字体、快捷键和隐藏状态；仅凭文件存在不能判定成功。
-    assert.deepEqual(ui,{language:'en',theme:'dark',palette:'sand',darkPalette:'pine',uiSize:16,chatSize:19,codeSize:16,width:900,
+    assert.deepEqual(ui,{language,theme:'dark',palette:'sand',darkPalette:'pine',uiSize:16,chatSize:19,codeSize:16,width:900,
       uiWeight:500,codeWeight:600,uiFont:'Menlo',codeFont:'Monaco',spellcheck:false,showContext:false,expanded:true,
       sendKey:'modifier',shortcut:'followUp',reducedMotion:true,completion:'always',attention:'background',systemAlerts:false})
-    if(saved)assert.equal(body,saved);saved=body
+    if(step==='check'||step==='verify')assert.deepEqual({body,dev,ino,ctimeNs},saved)
+    saved={body,dev,ino,ctimeNs}
     assert.equal(requests,2)
   }
   console.log('desktop-settings-cold-restart-ok')
+  console.log('desktop-language-menu-roundtrip-ok')
   await verify(false,'write');await verify(true,'read');assert.equal(requests,2)
   console.log('desktop-resources-cold-restart-ok')
   console.log('desktop-draft-revision-recovery-ok')

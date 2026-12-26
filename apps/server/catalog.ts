@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { getAgentDir, ModelRuntime, SettingsManager } from '@earendil-works/pi-coding-agent'
 import { clampThinkingLevel, getSupportedThinkingLevels } from '@earendil-works/pi-ai/compat'
-import type { Model, Summary } from '../../packages/protocol'
+import type { Model, Problem, Summary } from '../../packages/protocol'
 
 /** 只读全局设置。发现一个历史 cwd 不代表用户信任了该目录的 .pi/settings.json。 */
 export function globalSettings() {
@@ -21,7 +21,7 @@ function fingerprint() {
 /** 各轮运行时独立于目录快照，目录重载绝不销毁正在流式响应的模型。 */
 export class Catalog {
   models: Model[]=[]
-  warning?: string
+  warning?: Problem
   sessionDir?: string
   settingsReady=false
   private version?: string

@@ -5,7 +5,7 @@ import {
   createAgentSession, createExtensionRuntime, formatSkillsForPrompt, ModelRuntime,
   getAgentDir, loadProjectContextFiles, SessionManager, SettingsManager, type ResourceLoader, type Skill,
 } from '@earendil-works/pi-coding-agent'
-import type { Project } from '../../packages/protocol'
+import { defaults, type Project } from '../../packages/protocol'
 import { Catalog } from './catalog'
 import { gatewayCatalog, gatewayId, gatewayRuntime } from './gateways'
 import { installedSkills, management, resolveInput } from './management'
@@ -125,7 +125,7 @@ export async function piDriver(paths: string[], coding: boolean, historyEnabled:
         for (const item of index.history) discover(index.cwd(item.id)!)
         if (!projects.length) discover(homedir())
       }
-      const sync={...index.sync,warning:[index.sync.warning,catalog.warning].filter(Boolean).join(' ')||undefined}
+      const sync={...index.sync,issue:catalog.warning,warning:[index.sync.warning,catalog.warning].filter(Boolean).join(' ')||undefined}
       let models:Driver['models']=[],defaultModel:string|undefined,revision='',ui:Driver['ui']
       try {
         const state=store.read(),config=state.config
@@ -143,7 +143,13 @@ export async function piDriver(paths: string[], coding: boolean, historyEnabled:
           p.skills=context.skills.map(({name,description})=>({name,description:description.slice(0,240)}))
           p.instructions=!!context.agentsFiles.length
         }
-      } catch {signal.throwIfAborted();sync.warning='工作台配置读取失败，请检查 workbench-v2.json、旧设置与已授权资源。';models=[];extra=[];gatewayVersion=''}
+      } catch {
+        signal.throwIfAborted()
+        // 授权失败时不延用旧模型；只保留上次已验证的显示语言，避免报错同时切回中文。
+        sync.issue=sync.warning='工作台配置读取失败，请检查 workbench-v2.json、旧设置与已授权资源。'
+        sync.skipped=undefined;models=[];extra=[];gatewayVersion=''
+        if(!ui&&driver.ui)ui={...defaults,language:driver.ui.language}
+      }
       const next=JSON.stringify([projects,models,index.history,sync,defaultModel,revision])
       if (next===fingerprint) return false
       fingerprint=next
@@ -229,7 +235,10 @@ export async function piDriver(paths: string[], coding: boolean, historyEnabled:
             const target = e.args?.path ?? e.args?.command
             append('tool',`${e.toolName.replace(/^wb_/,'')}${typeof target==='string' ? ' · '+target.slice(0,180) : ''}`)
           }
-          if (e.type === 'tool_execution_end' && e.isError) append('notice', `${e.toolName.replace(/^wb_/,'')} 执行未完成`)
+          if (e.type === 'tool_execution_end' && e.isError) {
+            const value=e.toolName.replace(/^wb_/,'')
+            append('notice', `${value} 执行未完成`,{kind:'incomplete',value})
+          }
           if (e.type === 'message_end' && e.message.role === 'assistant') {
             // 工具循环或 SDK 自动恢复可能产生多条 assistant 消息，只依据最后一次结束原因判定。
             truncated = e.message.stopReason === 'length'

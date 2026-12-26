@@ -6,12 +6,14 @@ import { busy, type Page, type Thread, type Message } from '../../../packages/pr
 import { api } from './state'
 import { Usage, summary } from './Usage'
 import {useText} from './locale'
+import {line} from './feedback'
 
-/** 只渲染普通 Markdown。禁止 HTML 和自动远程图片加载，链接仅允许显式访问 HTTP(S)。 */
-const Answer = memo(function Answer({ text }: { text: string }) {
-  const {text:tr}=useText()
+/** 只渲染普通 Markdown。禁止 HTML 和自动远程图片加载，链接仅允许显式访问 HTTP(S)。
+ * 只传递图片的缺省标签，避免订阅整个偏好对象；流式快照即使重建配置也不应重新解析历史回答。
+ */
+const Answer = memo(function Answer({ text,image }: { text: string;image:string }) {
   return <div className="answer"><Markdown skipHtml remarkPlugins={[remarkGfm]} components={{
-    img: ({ alt }) => <span>{alt || tr('图片','Image')}</span>,
+    img: ({ alt }) => <span>{alt || image}</span>,
     a: ({ href, children }) => href && /^https?:\/\//i.test(href) ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <span>{children}</span>,
   }}>{text}</Markdown></div>
 })
@@ -20,7 +22,8 @@ const Answer = memo(function Answer({ text }: { text: string }) {
 function Rows({messages}:{messages:Message[]}) {
   const {text:tr}=useText()
   const items: { role: string; lines: string[] }[] = []
-  for (const { role, text } of messages) {
+  for (const message of messages) {
+    const {role}=message,text=line(message,tr)
     const previous = items.at(-1)
     if (role === 'tool' && previous?.role === 'tool') previous.lines.push(text)
     else items.push({ role, lines: [text] })
@@ -29,7 +32,7 @@ function Rows({messages}:{messages:Message[]}) {
     if (role==='user') return <div className="question" key={i}>{lines[0]}</div>
     if (role==='tool') return <details className="tools" key={i}><summary><Wrench size={14}/>{tr('工具调用','Tool calls')} · {lines.length}<ChevronRight size={13}/></summary>{lines.map((line,k)=><div key={k}>{line}</div>)}</details>
     if (role==='notice') return <p className="notice" key={i}>{lines[0]}</p>
-    return <Answer text={lines[0]} key={i}/>
+    return <Answer text={lines[0]} image={tr('图片','Image')} key={i}/>
   })}</>
 }
 
@@ -46,7 +49,7 @@ function Timeline({page,live}:{page:Page;live:boolean}) {
     const process=messages.slice(from,end)
     const alerts=process.filter(line=>line.role==='notice')
     rows.push(<Rows key={`leading:${page.offset+i}`} messages={messages.slice(start,from)}/>,
-      <details className="process" open={ui.expanded} key={`meter:${page.offset+i}`}><summary><ChevronRight size={14}/>{summary(m,text('查看用量','View usage'))}</summary>
+      <details className="process" open={ui.expanded} key={`meter:${page.offset+i}`}><summary><ChevronRight size={14}/>{summary(m,text)}</summary>
         <Usage data={m}/>{end-m.span<0 && <small>{text('前面的过程见上一页','Earlier steps on the previous page')}</small>}
         <Rows messages={process.filter(line=>line.role!=='notice')}/></details>,
       <Rows key={`end:${page.offset+i}`} messages={[...alerts,...(m.answer?[message]:[])]}/>)
@@ -68,7 +71,7 @@ export function Conversation({ thread, positions }: { thread: Thread; positions:
   const follow = useRef(true)
   const [away, setAway] = useState(false)
   const [page,setPage]=useState<Page>()
-  const [error,fail]=useState('')
+  const [error,fail]=useState(false)
   const previous=useRef<AbortController | null>(null)
   const savedPosition=positions.get(thread.id)
   const version=useRef(thread.revision)
@@ -79,7 +82,7 @@ export function Conversation({ thread, positions }: { thread: Thread; positions:
     previous.current?.abort()
     const c=new AbortController()
     previous.current=c
-    fail('')
+    fail(false)
     if (before===undefined) {follow.current=true;cursor.current=undefined;setAway(false);setPage(undefined);return}
     try {
       const version=thread.revision?`&revision=${thread.revision}`:''
@@ -90,7 +93,7 @@ export function Conversation({ thread, positions }: { thread: Thread; positions:
         cursor.current=forward ? {from:next.offset,top} : {before:next.offset+next.messages.length,top}
         setPage(next)
       }
-    } catch { if(!c.signal.aborted)fail(text('读取历史失败，请重试','Could not read history. Try again.')) }
+    } catch { if(!c.signal.aborted)fail(true) }
   }
   // 外部文件可能切换分支或被压缩；旧页的绝对游标不能用于新版本。正常底部跟随无需重挂载。
   useLayoutEffect(()=>{
@@ -98,7 +101,7 @@ export function Conversation({ thread, positions }: { thread: Thread; positions:
     version.current=thread.revision
     previous.current?.abort()
     if (cursor.current || page) {cursor.current=undefined;follow.current=true;setPage(undefined);setAway(false)}
-    fail('')
+    fail(false)
   },[thread.revision])
   const visible=page??thread
   const end=visible.offset+visible.messages.length
@@ -132,7 +135,7 @@ export function Conversation({ thread, positions }: { thread: Thread; positions:
           <small>{visible.offset+1} – {visible.offset+visible.messages.length}</small>
           {page && <><button disabled={end>=thread.offset+thread.messages.length} onClick={()=>read(end===thread.offset ? undefined : end,true)}>{text('下一页','Next')}</button>
             <button onClick={()=>read()}>{text('最新','Latest')}</button></>}
-          {error && <small>{error}</small>}
+          {error && <small>{text('读取历史失败，请重试','Could not read history. Try again.')}</small>}
         </div>}
         <Timeline page={visible} live={!page && !!thread.external}/>
         {!page && thread.external && <div className="activity"><LoaderCircle size={15} className="spin"/>Pi Web · {thread.external==='waiting'?text('等待输入','Waiting for input'):thread.external==='subagents'?text('子代理运行中','Subagents active'):text('运行中','Active')} · {text('跟随已保存消息，操作请回原窗口','Saved messages only. Use the original window for controls.')}</div>}

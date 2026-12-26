@@ -1,7 +1,7 @@
 import Fastify from 'fastify'
 import websocket from '@fastify/websocket'
 import { readFile, readdir } from 'node:fs/promises'
-import type { Preferences, Prompt } from '../../packages/protocol'
+import type { Preferences, Problem, Prompt } from '../../packages/protocol'
 import { Workbench, UserError, type Driver } from './workbench'
 
 /**
@@ -28,14 +28,14 @@ export async function server(driver: Driver, serveUI = true, desktopTicket?: str
     if (!authorized || req.headers.host !== host || ((ws || origin !== undefined || req.method !== 'GET') && origin !== `http://${host}`) ||
         (!landing && req.headers['sec-fetch-site'] && !['same-origin','none'].includes(req.headers['sec-fetch-site'])) ||
         (req.url.startsWith('/api/') && req.headers['x-workbench'] !== '1')) {
-      return reply.code(403).send({ error: '仅允许本机工作台请求' })
+      return reply.code(403).send({ error: '仅允许本机工作台请求' satisfies Problem })
     }
     reply.headers({ 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin',
       'content-security-policy': `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src https:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'` })
   })
   app.setErrorHandler((error, _req, reply) => {
     if (error instanceof UserError) return reply.code(error.status).send({ error: error.message })
-    return reply.code(500).send({ error: '本地服务请求失败，请检查工作区与 Pi 配置' })
+    return reply.code(500).send({ error: '本地服务请求失败，请检查工作区与 Pi 配置' satisfies Problem })
   })
   // 先于 websocket 插件的 preClose 注册，避免未响应关闭帧的客户端拖住桌面进程退出。
   let closing=false

@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · MIT · Web and macOS (Apple Silicon)
 
-A local workspace for the [Pi coding agent](https://pi.dev/). Follow work across projects, approve individual tool calls, run a test command, and review Git changes. The default is Simplified Chinese. Navigation and core settings support six languages. Some descriptions, server messages and Mac menus still use Chinese or English.
+A local workspace for the [Pi coding agent](https://pi.dev/). Follow work across projects, approve individual tool calls, run a test command, and review Git changes. The default is Simplified Chinese. To switch to English, click **简体中文** at the bottom of the sidebar, select **English** under **界面语言** and click **保存设置**.
 
 ## Connect to local Pi
 
@@ -20,9 +20,13 @@ Open **http://127.0.0.1:31415** on a trusted single-user machine. With no argume
 
 The app follows saved messages and reads activity IDs from the optional local Pi Web status endpoint. It cannot observe unsaved tokens or approve or stop another process's work. Continuing an external thread creates a separate session. Use the refresh button to rescan sessions and models. If the model or thinking level becomes unavailable, choose a replacement before sending. If the source changes while you write, review the new context and confirm it. If it disappears, open the draft to copy its full text.
 
-## Settings in 0.5.0
+## Settings in 0.5.1
 
-Open **设置** in the lower left (⌘/Ctrl+,). Select **通用 → 界面语言 → English**, then **保存设置**. Edits across sections share one draft. After a conflict or a lost response, verify what was saved before reloading. See the [settings comparison and acceptance matrix](docs/settings-acceptance.md) (Chinese).
+Open **Settings → General → Language** (⌘/Ctrl+,) or click the current language in the sidebar. Choose a language or **System**, then **Save settings**. If MCP sign-in is pending, finish or cancel it in Settings first.
+
+No restart is needed. The interface, pending approvals, usage, Workbench errors and Mac menus update without translating your conversations, commands or files. Navigation and core settings support six languages. Detailed messages and Mac menus use Simplified Chinese for Chinese locales and English otherwise. The browser and macOS control their own dialogs.
+
+Edits across sections share one draft. After a conflict or a lost response, verify what was saved before reloading. See the [settings comparison and acceptance matrix](docs/settings-acceptance.md) (Chinese).
 
 - **General and Appearance:** choose language, send keys, running-task shortcuts, spell checking, activity expansion and the context limit display. Choose system, light or dark mode, 11 palettes, a separate dark palette, fonts, weights, sizes, width and reduced motion.
 - **Notifications:** choose when to alert for completion or approval. System notifications need permission. A submitted notification may still be suppressed by the OS. No push after closing the app.
@@ -37,7 +41,7 @@ Settings live in `workbench-v2.json` under the Pi agent directory. If absent, th
 
 On Apple Silicon with macOS 14.5+ and Xcode Command Line Tools, run `corepack pnpm mac` after installing dependencies. The output directory under `dist/` contains a standalone `.app`, ZIP and SHA-256 checksum. The build verifies a pinned official Node archive. Set `PW_NODE_ARCHIVE` to use a local copy of that archive. The application is ad-hoc signed, **not Developer ID signed or notarized**. Build from trusted source; do not disable system security protections.
 
-Open the app to connect to Pi in chat-only mode. Press ⌘O to select trusted folders and enable coding, then choose per-tool approval in the composer. Return via File → 全部 Pi 会话. Choose permissions on each switch. Switching stops the previous server and discards temporary drafts; it does not roll back changes. The app includes Node and production dependencies. Configure a Pi provider beforehand for model access.
+Open the app to connect to Pi in chat-only mode. Press ⌘O to select trusted folders and enable coding, then choose per-tool approval in the composer. Return via **File → All Pi Chats**. Choose permissions on each switch. Switching stops the previous server and discards temporary drafts; it does not roll back changes. The app includes Node and production dependencies. Configure a Pi provider beforehand for model access.
 
 ## Run with Pi in a browser
 
@@ -64,7 +68,7 @@ corepack pnpm start --workspace /absolute/path/to/a/trusted/project --history --
 - Use the speech bubble plus button for a separate chat without the main transcript. Recover its draft in the draft list. Stop affects only the selected run. Open the right workspace with ⌘/Ctrl+J for activity, usage, changes, files, terminal and a script-disabled HTTPS preview. Sites may refuse embedding.
 - Expand process statistics for recorded token and cache usage. The collapsed price excludes the separate final answer. Expanded estimates include the answer and attributable tool and compaction usage, not a complete provider invoice.
 - Inspect tracked UTF-8 files up to 256 KiB. Hidden paths, symlinks and common key filenames are excluded. This is not a secret scanner. Git review shows tracked changes against HEAD and untracked names, without staging or restoring files.
-- Run `corepack pnpm accept` for type checking, a Web build, isolated Git and SDK tests with a scripted local provider, and a production dependency audit. `corepack pnpm accept:mac` also builds and verifies a relocated Mac bundle, including a WebKit model switch, fork, and settings recovery across two independent launches. Rebuild and restart after UI changes.
+- Run `corepack pnpm accept` for type checking, a Web build, isolated Git and SDK tests with a scripted local provider, and a production dependency audit. `corepack pnpm accept:mac` also builds and verifies a relocated Mac bundle, including a WebKit model switch, fork, language changes during approval, and four launches to verify saved English and Chinese settings. Rebuild and restart after UI changes.
 
 Arbitrary extension execution, subagent management, interactive PTYs and automatic updates are not included. See [architecture and acceptance tests](docs/architecture.md) (Chinese).
 

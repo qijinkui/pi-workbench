@@ -7,11 +7,12 @@ import {api,useSessionValue} from './state'
 import {Options} from './Options'
 import {Editor,emptyGateway,emptyPack,emptyServer,type Edit} from './Editors'
 import {useText} from './locale'
+import {failure,pair,type Feedback} from './feedback'
 
 const sections={general:Settings2,appearance:Palette,alerts:Bell,models:Bot,providers:Cloud,skills:Blocks,packs:Boxes,mcp:Plug,tools:Wrench,permissions:Shield}
 export type Section=keyof typeof sections
 interface Props {
-  data:Snapshot;project:Project;initial:Section;close:()=>void;refresh:()=>void;insert?:(name:string)=>void;pick?:()=>void;reset:()=>void
+  data:Snapshot;project:Project;initial:Section;languageEntry:boolean;close:()=>void;refresh:()=>void;insert?:(name:string)=>void;pick?:()=>void;reset:()=>void
 }
 type Request={action:'probe'|'login'|'logout';server:ServerSpec}|{action:'gateway';name:string;model:string;target:string;keyEnv?:string}
 const toggle=(items:string[],name:string)=>items.includes(name)?items.filter(item=>item!==name):[...items,name]
@@ -42,12 +43,14 @@ function Permissions({data,project,pick}:{data:Snapshot;project:Project;pick?:()
  * 各分类共用一份完整草案和版本。同一时间只能编辑一项或确认一个外部操作；保存失败保留草案。
  * 只把服务名或模型标识交给执行接口，服务端按所见版本重新读取，不允许草案字段直接成为命令或目标。
  */
-export function Settings({initial,close,data,project,refresh,insert,pick,reset}:Props) {
-  const {t,text,ui}=useText()
+export function Settings({initial,languageEntry,close,data,project,refresh,insert,pick,reset}:Props) {
+  const {t,text,ui,show,locale}=useText()
   const [section,select]=useState<Section>(initial)
   const [scope,setScope]=useState('all')
   const [state,set]=useState<Management>(),[draft,edit]=useState<Preferences>(),[editor,form]=useState<Edit>()
-  const [query,search]=useState(''),[busy,wait]=useState(false),[error,fail]=useState(''),[notice,tell]=useState('')
+  const [query,search]=useState(''),[busy,wait]=useState(false),[error,fail]=useState<Feedback>('')
+  // 保存响应与配置快照分别到达。成功状态存键，不能保存发起请求时的旧语言。
+  const [notice,tell]=useState<Feedback|'saved'>('')
   const [confirm,ask]=useState<'close'|'reload'|Request>(),[preview,view]=useState<string>()
   const [login,authorize]=useState<{id:string;url?:string;name:string;revision:string}>()
   // 只记非敏感请求 ID，原链接和回调参数不放进 Web 存储。多个登录并存时由用户选择，绝不猜第一条。
@@ -55,6 +58,8 @@ export function Settings({initial,close,data,project,refresh,insert,pick,reset}:
   const [generation,reload]=useState(0)
   const projectId=encodeURIComponent(project.id),endpoint='settings/'+projectId
   const config=draft??state?.config,dirty=!!draft||!!editor,locked=!!confirm||busy||!!login
+  // 登录绑定已保存版本，修改语言也会换版。快捷入口应先显示通用设置而不是跳页或隐式中断登录。
+  const paused=languageEntry&&!!state?.pendingLogins?.length&&!login
   const matches=(s:string)=>s.toLowerCase().includes(query.trim().toLowerCase())
   const canTest=data.coding&&!project.discovered&&!data.demo&&!config?.disabledTools?.includes('mcp')
   useEffect(()=>{
@@ -65,13 +70,14 @@ export function Settings({initial,close,data,project,refresh,insert,pick,reset}:
       set(result)
       // 中途刷新只按当前实例、项目及原请求 ID 恢复，不自动再次发起注册或打开授权站点。
       const pending=result.pendingLogins?.find(task=>task.id===attempt)
+      if(!pending)remember('')
+      if(languageEntry)return
       if(result.pendingLogins?.length)select('mcp')
       if(pending)authorize({...pending,revision:result.revision})
-      else remember('')
     })
-      .catch(e=>{if(!controller.signal.aborted)fail(e.message)})
+      .catch(e=>{if(!controller.signal.aborted)fail(failure(e))})
     return ()=>controller.abort()
-  },[endpoint,generation])
+  },[endpoint,generation,languageEntry])
   // 轮询只读登录状态，最多五分钟。断网或换版本不重新发登录请求，服务器还有独立的超时和关服清理。
   useEffect(()=>{
     if(!login||busy)return
@@ -89,10 +95,10 @@ export function Settings({initial,close,data,project,refresh,insert,pick,reset}:
         }
         authorize(undefined);remember('')
         if(result.status==='authorized')reload(n=>n+1)
-        else {set(prev=>prev&&({...prev,pendingLogins:prev.pendingLogins?.filter(task=>task.id!==login.id)}));fail('OAuth · '+result.status)}
+        else {set(prev=>prev&&({...prev,pendingLogins:prev.pendingLogins?.filter(task=>task.id!==login.id)}));fail(pair('OAuth 登录未完成，请检查服务状态。','OAuth sign-in incomplete. Check server status.'))}
       }catch(e){
         if(controller.signal.aborted)return
-        fail((e as Error).message)
+        fail(failure(e))
         // 只读重试有限次；持续失败仍可手动取消或重载。丢失写回执不能被当作服务端已经取消。
         if(++missed<=4&&Date.now()<end)timer=window.setTimeout(poll,Math.min(8000,800*2**missed))
       }
@@ -114,13 +120,13 @@ export function Settings({initial,close,data,project,refresh,insert,pick,reset}:
     else close()
   }
   async function save(){
-    if(!state||!draft||locked||editor)return
+    if(!state||!draft||locked||editor||paused)return
     wait(true);fail('');tell('')
     try {
       // 首次保存连同当前客户端的旧主题和快捷键一起迁移；此后以服务端为唯一来源，桌面端随机端口不影响偏好。
       const next=await api<Management>(endpoint,{revision:state.revision,config:{...draft,ui:draft.ui??ui}})
-      set(next);edit(undefined);tell(t('saved')+(data.demo?' · '+t('demo'):''));refresh()
-    }catch(e){fail((e as Error).message+text('。若连接中断，请重载核对结果。',' Reload to verify if disconnected.'))}finally{wait(false)}
+      set(next);edit(undefined);tell('saved');refresh()
+    }catch(e){fail(failure(e,'若连接中断，请重载核对结果。','Reload to verify if disconnected.'))}finally{wait(false)}
   }
   async function run(r:Request){
     if(!state||dirty||busy)return
@@ -128,27 +134,29 @@ export function Settings({initial,close,data,project,refresh,insert,pick,reset}:
     const body={revision:state.revision,confirm:true,action:r.action}
     try {
       if(r.action==='gateway'){
-        await api('gateway/'+projectId,{...body,name:r.name,model:r.model});tell(r.model+' · OK')
+        await api('gateway/'+projectId,{...body,name:r.name,model:r.model});tell(pair(r.model+' · 测试成功',r.model+' · OK'))
       }else if(r.action==='probe'){
         const result=await api<{count:number;tools:string[]}>('mcp/'+projectId,{...body,name:r.server.name})
-        tell(`${r.server.name} · ${text('连接成功','Connected')}, ${result.count} ${text('个工具','tools')}: ${result.tools.join(', ')}`)
+        const names=result.tools.join(', ')
+        tell(pair(`${r.server.name} · 连接成功，${result.count} 个工具：${names}`,
+          `${r.server.name} · Connected, ${result.count} tool${result.count===1?'':'s'}: ${names}`))
       }else{
         const result=await api<{id?:string;url?:string}>('oauth/'+projectId,{...body,name:r.server.name})
         if(result.id&&result.url){remember(result.id);authorize({id:result.id,url:result.url,name:r.server.name,revision:state.revision})}
         else reload(n=>n+1)
       }
-    }catch(e){fail((e as Error).message)}finally{wait(false)}
+    }catch(e){fail(failure(e))}finally{wait(false)}
   }
   async function cancelLogin(){
     if(!login)return
     wait(true)
     try{await api('oauth/'+projectId,{id:login.id,name:login.name,revision:login.revision,action:'cancel',confirm:true});authorize(undefined);remember('');reload(n=>n+1)}
-    catch(e){fail((e as Error).message)}finally{wait(false)}
+    catch(e){fail(failure(e))}finally{wait(false)}
   }
   async function detail(name:string){
     wait(true)
     try{view((await api<{body:string}>(`skill/${projectId}/${encodeURIComponent(name)}`)).body)}
-    catch(e){fail((e as Error).message)}finally{wait(false)}
+    catch(e){fail(failure(e))}finally{wait(false)}
   }
   const filter=(placeholder:string)=><div className="search"><Search size={15}/><input value={query} placeholder={placeholder} aria-label={placeholder} onChange={e=>search(e.target.value)}/></div>
   const catalog=state?.catalog??[]
@@ -184,13 +192,14 @@ export function Settings({initial,close,data,project,refresh,insert,pick,reset}:
     <div className="settings">
       <nav aria-label={t('settings')}>{(Object.keys(sections) as Section[]).map(k=>{
         const Icon=sections[k]
-        return <button key={k} data-section={k} className={section===k?'active':''} aria-current={section===k?'page':undefined} disabled={locked||!!editor} onClick={()=>navigate(k)}><Icon size={16}/>{t(k)}</button>
+        return <button key={k} data-section={k} className={section===k?'active':''} aria-current={section===k?'page':undefined} disabled={locked||!!editor||paused} onClick={()=>navigate(k)}><Icon size={16}/>{t(k)}</button>
       })}</nav>
       <div className="settings-pane"><div className="settings-body" key={section+Boolean(editor)+Boolean(preview)}>
         <h2>{t(section)}</h2>
         {section==='permissions'&&<Permissions data={data} project={project} pick={!dirty&&!locked?pick:undefined}/>}
         {!config&&!error&&<p>…</p>}
-        {config&&state&&<fieldset disabled={locked}>
+        {paused&&<p role="status">{text('MCP 登录尚未完成。请关闭此窗口，前往「设置」完成或取消登录，再切换语言。', 'MCP sign-in is pending. Close this window and finish or cancel sign-in in Settings before changing language.')}</p>}
+        {config&&state&&<fieldset disabled={locked||paused}>
           {editor?<Editor initial={editor} installed={state.skills} config={config} project={project.id} cancel={()=>{form(undefined);fail('')}} apply={patch=>{change(patch);form(undefined);search('')}}/>:
           preview?<><button className="secondary" onClick={()=>view(undefined)}>{t('close')}</button><pre className="resource-preview" dir="auto">{preview}</pre></>:
           <>
@@ -204,7 +213,7 @@ export function Settings({initial,close,data,project,refresh,insert,pick,reset}:
               <button className="secondary" disabled={catalog.every(m=>matched.has(m.id)||disabledModels.has(m.id))} onClick={()=>change({disabledModels:[...new Set([...config.disabledModels,...filtered.map(m=>m.id)])],...(filtered.some(m=>m.id===config.defaultModel)?{defaultModel:undefined}:{})})}>{t('disabled')}</button></div>}
             {filtered.map(m=>{
               const on=!disabledModels.has(m.id),selected=m.id===config.defaultModel
-              return <Row key={m.id} title={m.name} note={`${m.provider}${m.context?' · '+m.context.toLocaleString()+' tokens':''}`}>
+              return <Row key={m.id} title={m.name} note={`${m.provider}${m.context?' · '+m.context.toLocaleString(locale)+' tokens':''}`}>
                 <button className="icon" aria-label={`${text('设为默认','Set default')} ${m.id}`} aria-pressed={selected} disabled={!on} onClick={()=>change({defaultModel:selected?undefined:m.id})}><Star size={15} fill={selected?'currentColor':'none'}/></button>
                 <select aria-label={`${m.id} ${text('思考深度','Reasoning')}`} disabled={!on} value={config.depths[m.id]??''} onChange={e=>{
                   const depths={...config.depths};if(e.target.value)depths[m.id]=e.target.value as Level;else delete depths[m.id];change({depths})
@@ -217,7 +226,7 @@ export function Settings({initial,close,data,project,refresh,insert,pick,reset}:
           {section==='providers'&&<>
             <p>{text('Pi 登录仍由 Pi 管理。自定义供应商使用独立环境变量，保存不会联网。修改定义后需重新选择模型。','Pi manages its logins. Custom providers use dedicated environment variables. Saving is offline. Select the model again after editing.')}</p>
             {add(text('添加供应商','Add provider'),{kind:'gateway',index:-1,value:emptyGateway()})}
-            {gateways.map((g,i)=><div key={i}><Row title={g.name} note={`${g.api} · ${g.baseUrl} · ${g.keyEnv??'Local'}`}>{actions({kind:'gateway',index:i,value:g},()=>change({gateways:gateways.filter((_,n)=>i!==n)}))}</Row>
+            {gateways.map((g,i)=><div key={i}><Row title={g.name} note={`${g.api} · ${g.baseUrl} · ${g.keyEnv??t('local')}`}>{actions({kind:'gateway',index:i,value:g},()=>change({gateways:gateways.filter((_,n)=>i!==n)}))}</Row>
               {g.models.map((m,j)=>{
                 const registered=catalog.find(v=>v.name===m.id&&v.provider.startsWith('wb-'+g.name+'-')&&v.provider.length===g.name.length+24)
                 return <Row key={j} title={m.id} note={registered?`${m.contextWindow} / ${m.maxTokens}`:text('未注册 · 请先保存并核对环境变量','Not registered · save and check environment')}>
@@ -277,7 +286,8 @@ export function Settings({initial,close,data,project,refresh,insert,pick,reset}:
           </>}
         </fieldset>}
       </div>
-      {error&&<div role="alert" className="notice">{error}</div>}{notice&&<div role="status" className="settings-notice">{notice}</div>}
+      {error&&<div role="alert" className="notice">{show(error)}</div>}{notice&&<div role="status" className="settings-notice">
+        {notice==='saved'?t('saved')+(data.demo?' · '+t('demo'):''):show(notice)}</div>}
       {login?<div className="setting-confirm"><strong>OAuth · {login.name}</strong>{login.url&&<a href={login.url} rel="noreferrer noopener" target="_blank">{text('打开授权页面','Open authorization page')} · {new URL(login.url).origin}</a>}
         <button className="secondary" disabled={busy} onClick={()=>{authorize(undefined);reload(n=>n+1)}}>{t('reload')}</button>
         <button className="secondary" disabled={busy} onClick={cancelLogin}>{t('cancel')}</button></div>:
@@ -285,8 +295,8 @@ export function Settings({initial,close,data,project,refresh,insert,pick,reset}:
         {typeof confirm==='object'&&<pre dir="ltr">{JSON.stringify(confirm,null,2)}</pre>}
         <div className="setting-actions"><button className="secondary" onClick={()=>ask(undefined)}>{t('cancel')}</button><button className="primary" onClick={()=>typeof confirm==='string'?abandon():void run(confirm)}>{typeof confirm==='string'?t('discard'):confirm.action==='probe'||confirm.action==='gateway'?text('确认测试一次','Test once'):text('确认','Confirm')}</button></div></div>:
       <footer><button className="chip" disabled={busy} onClick={()=>dirty?ask('reload'):abandon()}><RefreshCw size={13}/>{t('reload')}</button>
-        <small>{busy?'…':dirty?t('unsaved'):data.demo?t('demo'):'Workbench'}</small>
-        <button disabled={busy||!draft||!!editor} className="primary" onClick={save}>{t('save')}</button></footer>}
+        <small>{busy?'…':dirty?t('unsaved'):data.demo?t('demo'):'Pi Workbench'}</small>
+        <button disabled={busy||!draft||!!editor||paused} className="primary" onClick={save}>{t('save')}</button></footer>}
       </div>
     </div>
   </Modal>

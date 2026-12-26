@@ -25,6 +25,13 @@
 - `interface.ts` 将主题、字体和语言应用到根元素，系统切换明暗时更新独立夜间配色。`/api/state` 只携带白名单界面偏好与近期提醒，不附加配置正文或授权链接。每实例最多保留 64 项；完成事件一分钟失效，审批结束即移除。`POST /api/alert` 只允许一次系统投递领取，不赋予审批权。Mac 只接收受信顶层页面的固定语言和类型；`submitted` 不表示系统一定展示。
 - `Dock.tsx` 按项目保存标签布局，只订阅当前侧聊或终端，不把隐藏面板当作停止。`navigation.ts` 按独立键维护主区和侧聊草稿。侧聊首次编辑绑定模型和思考档位，变化后需确认；切换标签期间的回执由常驻导航层核对。网页标签使用无脚本、无表单权限的沙盒，不代理站点，不赋予原生桥权限。
 
+## 界面语言与原文边界
+
+- `locale.ts` 按已保存的 `ui.language` 选择语种。仅跟随系统时监听 `languagechange`，实际语种改变只更新展示，不把 `system` 写成特定语言。`interface.ts` 同步根元素的 `lang`、`dir` 和顶层原生桥。首份快照前使用系统语言；普通模式没有偏好时默认简中。演示偏好不跨服务实例。
+- `packages/protocol/feedback.ts` 的文本键兼容旧版 HTTP 响应，`Problem` 限制工作台公开错误。未预期的服务异常仍返回固定说明。`apps/web/src/feedback.ts` 只在展示时选择文案；保存成功、提醒和错误不固化为上一种语言。不会遍历页面替换字符串，也不向翻译服务发送数据。
+- 消息保留 `text`，仅工作台生成的状态带 `display`。退出状态与普通输出分开；未送引导或排队消息以 UTF-16 起始偏移指向原文，不重复传输，不按标点拆分。历史正文没有标记，真实会话名与空标题占位用 `untitled` 区分。Markdown 组件只接收正文与图片替代标签，避免输入或收到新偏好对象时重复解析历史回答。
+- `workbenchLanguage` 仅允许当前 WebView、精确回环地址、主框架和六个语言值。Swift 只选择内置中英菜单，不接受脚本指定的菜单文字或操作。视图销毁时注销处理器。OAuth 登录绑定设置版本，快捷入口读到本项目等待项时显示原因并暂停编辑；常规设置按原请求 ID 恢复。不同进程的设置变更仍可能使旧授权请求失效。
+
 ## 运行中输入和统计
 
 `POST /api/prompt` 的 `after` 必须匹配本地 `runId`。`delivery:steer` 一次只接受一条普通文本，限同一模型和档位。SDK 的用户消息事件才确认交付，取消期间仍记录已取出的输入；未交付内容作为提示保留。`delivery:followUp` 为最多八条的 FIFO，每次成功后重建仅对话 SDK 会话。旧客户端省略 delivery 时仍只允许空队列追加一条。气泡加号发送全新 chat 请求，不传主线程、轮次或工具授权。
@@ -71,11 +78,13 @@ ditto -xk "$out"/*.zip "$qa"
 node tests/desktop.mjs "$qa/Pi Workbench.app"
 ```
 
-预期出现以下六项结果：
+预期出现以下八项结果：
 
 - `desktop-resources-cold-restart-ok`：两个独立的包内 Node 进程共享临时 HOME。第一个只保存供应商、默认模型、档位、插件、工具和指令，第二个冷启动后验证真实模型请求、权限收缩与项目 MCP 枚举。
 
-- `desktop-settings-cold-restart-ok`：第一次通过 WebKit 修改界面设置并保存，第二次用相同隔离 HOME 冷启动，核对生效样式、快捷键、语言和完整偏好，文件未被改写，模型请求数不增加。
+- `desktop-settings-cold-restart-ok`：在相同隔离 HOME 四次启动 WebKit。英文和中文各保存一次、冷启动复查一次。核对样式、快捷键和完整偏好，只读复查时文件正文、设备号、inode 和 ctime 不变，模型请求数不增加。
+- `desktop-language-menu-roundtrip-ok`：同一组启动还核对主框架上报的语言、文件和编辑菜单树、打开项目操作的 ⌘O 键值。自检不接管系统菜单栏。
+- `desktop-language-mounted-approval-ok`：离线审批期间保留主区和侧聊草稿，切换语言后比对输入框、审批内容区与选择框的 DOM 身份，确认已有错误重绘，最后拒绝演示操作。
 
 - `desktop-management-dock-side-draft-ok`：离线 WebKit 通过设置更换默认模型、检查 MCP 和技能页面、打开右侧标签和侧聊，并在关闭标签后从草稿箱找回原文。
 
@@ -87,7 +96,7 @@ node tests/desktop.mjs "$qa/Pi Workbench.app"
 
 `tests/management-fixture.ts` 和 `mcp-peer.mjs` 验证真实 SDK 的工具列表、引导顺序、独立侧聊、后续轮次无工具、双传输握手、撤权与子进程退出。`tests/controls.test.ts` 覆盖统计、回执、取消竞态、版本冲突、配置保护、无状态协议拒绝和 HTTP DELETE。
 
-`tests/settings.test.ts` 覆盖类型边界、键盘、提醒过期与并发冲突；`tests/settings-fixture.ts` 验证迁移、双实例认证与工具访问。`tests/gateway-stream-fixture.ts` 通过三个回环协议端点核对同名模型路由、认证头、探测与正式请求的指令隔离及流式回答。`tests/gateway-fixture.ts` 另测重定向、损坏配置和撤权。分项证据与限制见[设置验收矩阵](settings-acceptance.md)。
+`tests/language.test.tsx` 覆盖公开错误、提示来源、系统语言、用量和审批期间的投递边界。`tests/settings.test.ts` 覆盖类型边界、键盘、提醒过期与并发冲突；`tests/settings-fixture.ts` 验证迁移、双实例认证与工具访问。`tests/gateway-stream-fixture.ts` 通过三个回环协议端点核对同名模型路由、认证头、探测与正式请求的指令隔离及流式回答。`tests/gateway-fixture.ts` 另测重定向、损坏配置和撤权。分项证据与限制见[设置验收矩阵](settings-acceptance.md)。
 
 ## 手工回归与视觉基准
 
