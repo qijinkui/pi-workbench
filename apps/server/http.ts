@@ -8,13 +8,15 @@ import { Workbench, UserError, type Driver } from './workbench'
  * 单用户回环服务。所有页面与 API 同源；同时校验实际监听端口、Host、Origin 和非简单请求头。
  * WebSocket 只携带失效通知，不接受指令。重连后加载快照即可，无需补发用户消息。
  */
-export async function server(driver: Driver, serveUI = true) {
+export async function server(driver: Driver, serveUI = true, desktopTicket?: string) {
   const app = Fastify({ bodyLimit: 256 * 1024 })
   app.addHook('onRequest', async (req, reply) => {
     const host = `127.0.0.1:${req.raw.socket.localPort}`
     const origin = req.headers.origin
     const ws = !!req.headers.upgrade
-    if (req.headers.host !== host || ((ws || origin !== undefined || req.method !== 'GET') && origin !== `http://${host}`) ||
+    // 桌面实例还有独立的临时凭证，仅在父进程的非持久 WebKit 容器可见，覆盖静态资源和升级请求。
+    const authorized = !desktopTicket || req.headers.cookie?.split(/;\s*/).includes(`pw_session=${desktopTicket}`)
+    if (!authorized || req.headers.host !== host || ((ws || origin !== undefined || req.method !== 'GET') && origin !== `http://${host}`) ||
         (req.headers['sec-fetch-site'] && !['same-origin','none'].includes(req.headers['sec-fetch-site'])) ||
         (req.url.startsWith('/api/') && req.headers['x-workbench'] !== '1')) {
       return reply.code(403).send({ error: '仅允许本机工作台请求' })
@@ -47,7 +49,28 @@ export async function server(driver: Driver, serveUI = true) {
   })
   app.get('/events', { websocket: true }, socket => { socket.on('error', () => socket.terminate()) })
   app.get<{Querystring: { thread?: string }}>('/api/state', req => bench.snapshot(req.query.thread))
+  app.get<{ Params: {id: string}; Querystring: {before?: string;from?: string} }>('/api/history/:id', req => {
+    const {before,from} = req.query
+    return bench.page(req.params.id,before===undefined ? undefined : Number(before),from===undefined ? undefined : Number(from))
+  })
+  app.get<{ Params: {key:string} }>('/api/receipt/:key', req => bench.receipt(req.params.key))
   app.post<{Body: Prompt}>('/api/prompt', (req, reply) => reply.code(202).send({ id: bench.start(req.body) }))
+  app.post<{Params:{id:string};Body:{text:string;requestId:string}}>('/api/terminal/:id', (req, reply) =>
+    reply.code(202).send({id:bench.command(req.params.id,req.body?.text,req.body?.requestId)}))
+  app.post<{ Params: {id:string; run:string; approval:string}; Body:{allow:boolean} }>('/api/approval/:id/:run/:approval', (req,reply) => {
+    const {id,run,approval} = req.params
+    bench.decide(id,run,approval,req.body?.allow)
+    return reply.code(204).send()
+  })
+  // 文件查询只用启动时映射的项目 ID，不允许调用者提供任意根目录。
+  app.get<{Params:{project:string}; Querystring:{path?:string}}>('/api/files/:project', async req => {
+    const id = req.params.project
+    if (!driver.projects.some(p=>p.id===id)) throw new UserError('工作区不存在',404)
+    const path = req.query.path
+    if (path === undefined) return {files:await driver.files(id)}
+    if (typeof path !== 'string') throw new UserError('文件名无效')
+    return {text:await driver.preview(id,path)}
+  })
   app.post<{Params: { id: string; runId: string }}>('/api/stop/:id/:runId', (req, reply) => {
     bench.stop(req.params.id, req.params.runId)
     return reply.code(204).send()

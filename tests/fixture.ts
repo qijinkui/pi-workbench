@@ -4,6 +4,8 @@ import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { once } from 'node:events'
 import { piDriver } from '../apps/server/pi'
+import { Workbench } from '../apps/server/workbench'
+import { setTimeout as pause } from 'node:timers/promises'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
 
 /**
@@ -23,7 +25,7 @@ const upstream = createServer(async (req,res) => {
   res.writeHead(200,{'content-type':'text/event-stream'})
   for (const text of ['fixture','-answer','']) {
     const event = { id:'fixture', model:'offline', object:'chat.completion.chunk', created:1,
-      choices:[{index:0,delta:{role:'assistant',content:text},finish_reason:text?null:'stop'}] }
+      choices:[{index:0,delta:{role:'assistant',content:text},finish_reason:text?null:body.includes('cut-short')?'length':'stop'}] }
     res.write(`data: ${JSON.stringify(event)}\n\n`)
   }
   res.end('data: [DONE]\n\n')
@@ -58,5 +60,18 @@ try {
   assert(requests[1].includes('first-question') && requests[1].includes('second-question'))
   assert.equal(await readFile(original.path,'utf8'),before)
   assert.equal((await SessionManager.list(original.cwd)).length,2)
+  // 输出被截断时保留模型已经返回的正文，但不能把它当成功并继续发送队列。
+  const bench=new Workbench(driver,()=>{})
+  try {
+    const thread=bench.start({...turn.input,text:'cut-short'})
+    bench.start({...turn.input,thread,after:bench.snapshot(thread).selected!.runId,text:'must-not-send'})
+    for(let i=0;i<250 && bench.snapshot(thread).selected?.runId;i++) await pause(20)
+    const selected=bench.snapshot(thread).selected!
+    assert.equal(selected.phase,'failed')
+    assert(selected.messages.some(m=>m.text.includes('已截断')))
+    assert(selected.messages.at(-1)?.text.includes('未执行的追加消息'))
+    assert.equal(requests.length,3)
+    assert(!requests.some(body=>body.includes('must-not-send')))
+  } finally { await bench.close() }
   console.log('pi-fixture-ok')
 } finally { upstream.closeAllConnections(); upstream.close() }

@@ -1,6 +1,6 @@
 {
   "name": "pi-workbench",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -13,7 +13,8 @@
     "start": "tsx apps/server/main.ts",
     "demo": "tsx apps/server/main.ts --demo",
     "test": "vitest run",
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit",
+    "mac": "corepack pnpm build && bash apps/desktop/build.sh"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.12.0",

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Snapshot } from '../../../packages/protocol'
 
 // 当前文档生命周期内只接受首个服务实例，重连不会自动把旧草稿或权限移交给新进程。
@@ -6,7 +6,8 @@ let instance: string | undefined
 
 /** 只允许相对 API 路径；网络失败时不重发可能已被接受的写请求。 */
 export async function api<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  const result = await fetch(`/api/${path}`, { method: body === undefined ? 'GET' : 'POST', signal,
+  const timeout = AbortSignal.timeout(15000)
+  const result = await fetch(`/api/${path}`, { method: body === undefined ? 'GET' : 'POST', signal:signal ? AbortSignal.any([signal,timeout]) : timeout,
     headers: { 'x-workbench': '1', ...(instance ? { 'x-workbench-instance': instance } : {}),
       ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
     body: JSON.stringify(body) })
@@ -18,8 +19,8 @@ export async function api<T>(path: string, body?: unknown, signal?: AbortSignal)
  * 订阅只做失效提示，数据来自同源快照。每个选择周期只有一个在途 GET；读取期间收到的通知
  * 合并到下一次读取。切换会话、断线与卸载均不能让旧响应覆盖新线程，也不会取消服务端任务。
  */
-export function useWorkspace(id?: string) {
-  const [snapshot, setSnapshot] = useState<Snapshot>()
+export function useWorkspace(id: string | undefined, initial: Snapshot) {
+  const [snapshot, setSnapshot] = useState<Snapshot>(initial)
   const [error, setError] = useState('')
   const [connected, setConnected] = useState(false)
   const refresh = useRef(() => {})
@@ -47,7 +48,12 @@ export function useWorkspace(id?: string) {
       reading = false
     }
     function connect() {
-      socket = new WebSocket('/events')
+      // 协议跟随页面，不把 HTTPS 降级为明文；开发版 HTTP 只容许回环地址。
+      // 这里仅接收失效通知，全部操作、正文与凭证仍通过同源 HTTP 接口处理。
+      if (location.protocol!=='https:' && location.hostname!=='127.0.0.1') return
+      const url=new URL('/events',location.origin)
+      url.protocol=location.protocol==='https:'?'wss:':'ws:'
+      socket = new WebSocket(url)
       socket.onmessage = update
       socket.onopen = () => { if (!signal.aborted) { retry = 500; setConnected(true); void update() } }
       socket.onclose = () => {
@@ -61,12 +67,35 @@ export function useWorkspace(id?: string) {
     void update()
     connect()
     window.addEventListener('focus', update)
+    // 某些 WebKit 版本对回环 WebSocket 的同源判断不同；断线时仍能通过 GET 看见审批并停止。
+    const fallback = window.setInterval(()=>{ if(socket?.readyState!==WebSocket.OPEN) void update() },3000)
     return () => {
+      window.clearInterval(fallback)
       controller.abort(); window.clearTimeout(timer); socket?.close()
       window.removeEventListener('focus', update)
     }
   }, [id])
   return { snapshot, error, connected, refresh: useCallback(() => refresh.current(), []) }
+}
+
+/** 先绑定后端实例，再读取页面存储。服务重启或复用端口后，旧草稿不能发送到新工作区。 */
+export async function bootstrap() {
+  const first=await api<Snapshot>('state')
+  instance=first.instance
+  return first
+}
+
+/** 仅在当前标签页恢复视图、草稿与幂等键。没有正文写入 localStorage，不恢复任何工具授权。 */
+export function useSessionValue<T>(name:string, initial:T) {
+  const key=`pi-workbench:${instance}:${name}`
+  const [value,set]=useState<T>(()=>{
+    try {return JSON.parse(sessionStorage.getItem(key)??'null')??initial} catch {return initial}
+  })
+  // 发送前的尝试标记与导航位置在浏览器绘制前提交，刷新时可按原 requestId 查询。
+  useLayoutEffect(()=>{
+    try {sessionStorage.setItem(key,JSON.stringify(value))} catch { /* 禁用存储后仍保留本页内存副本。 */ }
+  },[key,value])
+  return [value,set] as const
 }
 
 /** 只持久化界面偏好；禁用存储时退回内存，不阻止聊天。 */

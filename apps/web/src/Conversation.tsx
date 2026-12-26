@@ -2,7 +2,8 @@ import { memo, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowDown, ChevronRight, LoaderCircle, Wrench } from 'lucide-react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { busy, type Thread } from '../../../packages/protocol'
+import { busy, type Page, type Thread } from '../../../packages/protocol'
+import { api } from './state'
 
 /** 只渲染普通 Markdown。禁止 HTML 和自动远程图片加载，链接仅允许显式访问 HTTP(S)。 */
 const Answer = memo(function Answer({ text }: { text: string }) {
@@ -13,7 +14,7 @@ const Answer = memo(function Answer({ text }: { text: string }) {
 })
 
 /** 按首次调用聚合连续工具，保留回答与调用的实际顺序。 */
-function groupTools(thread: Thread) {
+function groupTools(thread: Page) {
   const items: { role: string; lines: string[] }[] = []
   for (const { role, text } of thread.messages) {
     const previous = items.at(-1)
@@ -23,43 +24,83 @@ function groupTools(thread: Thread) {
   return items
 }
 
+/** 线程切走时只保存绝对页尾与页内像素位置，不在浏览器缓存其他线程的消息正文。 */
+export interface Position { before?:number; from?:number; top:number }
+
 /**
  * 只有接近底部时才跟随流式内容。父级按会话 id 重新挂载组件，离开时记录偏移；
  * 记为底部的会话回来后定位最新消息，不打断正在翻阅历史的会话。
  */
-export function Conversation({ thread, positions }: { thread: Thread; positions: Map<string, number> }) {
+export function Conversation({ thread, positions }: { thread: Thread; positions: Map<string, Position> }) {
   const viewport = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
   const [away, setAway] = useState(false)
+  const [page,setPage]=useState<Page>()
+  const [error,fail]=useState('')
+  const previous=useRef<AbortController | null>(null)
+  const cursor=useRef<Position | undefined>(positions.get(thread.id))
+  const restore=useRef(0)
+  // 回看只渲染一页。增量到达时页边界不变，不把用户拖回最新一条。
+  async function read(before?: number,forward=false,top=0) {
+    previous.current?.abort()
+    const c=new AbortController()
+    previous.current=c
+    fail('')
+    if (before===undefined) {follow.current=true;cursor.current=undefined;setAway(false);setPage(undefined);return}
+    try {
+      const next=await api<Page>(`history/${encodeURIComponent(thread.id)}?${forward?'from':'before'}=${before}`,undefined,c.signal)
+      if(!c.signal.aborted){
+        follow.current=false;restore.current=top
+        // 短尾页必须按起点恢复，否则倒取 200 条会重复上一页的消息。
+        cursor.current=forward ? {from:next.offset,top} : {before:next.offset+next.messages.length,top}
+        setPage(next)
+      }
+    } catch { if(!c.signal.aborted)fail('读取历史失败，请重试') }
+  }
+  const visible=page??thread
+  const end=visible.offset+visible.messages.length
+  useLayoutEffect(()=>{if(page)viewport.current!.scrollTop=restore.current},[page])
   useLayoutEffect(() => {
     const el = viewport.current!
-    const saved = positions.get(thread.id)
+    const saved = cursor.current
     follow.current = saved === undefined
-    if (saved !== undefined) el.scrollTop = saved
-    return () => { if (follow.current) positions.delete(thread.id); else positions.set(thread.id, el.scrollTop) }
+    if (saved?.from!==undefined) void read(saved.from,true,saved.top)
+    else if (saved?.before!==undefined) void read(saved.before,false,saved.top)
+    else if (saved) el.scrollTop = saved.top
+    return () => {
+      previous.current?.abort()
+      if (follow.current && !cursor.current?.before && cursor.current?.from===undefined) positions.delete(thread.id)
+      else positions.set(thread.id,{...cursor.current,top:el.scrollTop})
+    }
   }, [thread.id, positions])
   useLayoutEffect(() => {
     const el = viewport.current!
-    if (follow.current) el.scrollTop = el.scrollHeight
-  }, [thread])
+    if (!page && follow.current) el.scrollTop = el.scrollHeight
+  }, [thread,page])
   return <div className="conversation">
     <div className="scroll" ref={viewport} onScroll={e => {
       const el = e.currentTarget
-      follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 52
+      follow.current = !page && el.scrollHeight - el.scrollTop - el.clientHeight < 52
       setAway(!follow.current)
     }}>
       <article className="column">
-        {thread.messages.length >= 200 && <p className="muted">仅显示最近 200 条记录</p>}
-        {groupTools(thread).map(({role, lines}, i) => {
+        {(visible.offset>0 || page) && <div className="pagination">
+          <button disabled={!visible.offset} onClick={()=>read(visible.offset)}>上一页</button>
+          <small>{visible.offset+1} – {visible.offset+visible.messages.length}</small>
+          {page && <><button disabled={end>=thread.offset+thread.messages.length} onClick={()=>read(end===thread.offset ? undefined : end,true)}>下一页</button>
+            <button onClick={()=>read()}>最新</button></>}
+          {error && <small>{error}</small>}
+        </div>}
+        {groupTools(visible).map(({role, lines}, i) => {
           if (role === 'user') return <div className="question" key={i}>{lines[0]}</div>
           if (role === 'tool') return <details className="tools" key={i}><summary><Wrench size={14}/>工具调用 · {lines.length}<ChevronRight size={13}/></summary>{lines.map((line,k) => <div key={k}>{line}</div>)}</details>
           if (role === 'notice') return <p className="notice" key={i}>{lines[0]}</p>
           return <Answer text={lines[0]} key={i}/>
         })}
-        {busy(thread.phase) && <div className="activity"><LoaderCircle className="spin" size={15}/>{thread.phase === 'stopping' ? '正在停止…' : '正在处理…'}</div>}
-        {thread.phase === 'stopped' && <div className="activity">已停止</div>}
+        {!page && !thread.waiting && busy(thread.phase) && <div className="activity"><LoaderCircle className="spin" size={15}/>{thread.phase === 'stopping' ? '正在停止…' : '正在处理…'}</div>}
+        {!page && thread.phase === 'stopped' && <div className="activity">已停止</div>}
       </article>
     </div>
-    {away && <button className="jump" aria-label="跳至最新消息" onClick={() => { const el = viewport.current!; el.scrollTop = el.scrollHeight }}><ArrowDown size={16}/></button>}
+    {(away || page) && <button className="jump" aria-label="跳至最新消息" onClick={() => { void read(); const el = viewport.current!; el.scrollTop = el.scrollHeight }}><ArrowDown size={16}/></button>}
   </div>
 }

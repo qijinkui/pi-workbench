@@ -12,21 +12,22 @@ type Navigation = { id?: string; project: string }
 interface Props {
   data: Snapshot; active: Navigation; open: (target: Navigation) => void
   back?: () => void; next?: () => void; collapse: () => void; search: () => void; preferences: () => void
+  drafts: number; listDrafts: () => void; skills: () => void
   resize: (x: number) => void; pins: string[]; toggle: (id: string) => void; rename: (id: string, name: string) => void
 }
 
 /** 项目折叠、运行筛选和置顶只影响导航视图，不改变底层会话或执行顺序。 */
-export function Sidebar({ data, active, open, back, next, collapse, search, preferences, resize, pins, toggle, rename }: Props) {
+export function Sidebar({ data, active, open, back, next, collapse, search, preferences, resize, pins, toggle, rename, drafts, listDrafts, skills }: Props) {
   const [folded, fold] = useState<string[]>([])
   const [running, filter] = useState(false)
   const [editing, edit] = useState<Summary>()
-  const visible = data.threads.filter(t => !running || busy(t.phase))
+  const visible = data.threads.filter(t => (!t.terminal || t.updated>0) && (!running || busy(t.phase)))
   const pinned = visible.filter(t => pins.includes(t.id))
   function row(t: Summary) {
     return <div className={`thread row ${t.id===active.id?'active':''}`} key={t.id}>
       <button className="thread-link" onClick={() => open(t)} title={t.title} aria-current={active.id===t.id?'page':undefined}>
-        <span className="ellipsis">{t.title}</span>
-        {busy(t.phase) ? <LoaderCircle size={13} className="spin"/> : t.phase==='failed' ? <span className="red">!</span> : <time>{elapsed(t.updated)}</time>}
+        <span className="ellipsis">{pins.includes(t.id) && <small>{data.projects.find(p=>p.id===t.project)?.name} · </small>}{t.title}</span>
+        {t.waiting ? <small className="waiting">待审批</small> : busy(t.phase) ? <LoaderCircle size={13} className="spin"/> : t.phase==='failed' ? <span className="red">!</span> : <time>{elapsed(t.updated)}</time>}
       </button>
       <Popup label={`管理 ${t.title}`} className="icon manage" align="end" trigger={<Ellipsis size={15}/>}>
         <Choice onPick={() => toggle(t.id)}>{pins.includes(t.id)? <><PinOff size={14}/>取消置顶</>:<><Pin size={14}/>置顶</>}</Choice>
@@ -41,6 +42,8 @@ export function Sidebar({ data, active, open, back, next, collapse, search, pref
     <div className="brand"><Pi size={19} strokeWidth={2.4}/>Pi Workbench{data.demo && <small>离线演示</small>}</div>
     <button className="row action" onClick={() => open({project:active.project})}><SquarePen/>新对话<kbd>⌘ N</kbd></button>
     <button className="row action" onClick={search}><Search/>搜索<kbd>⌘ K</kbd></button>
+    <button className="row action" onClick={skills}><Folder size={16}/>技能与项目指令</button>
+    {drafts>0 && <button className="row action" onClick={listDrafts}><Pencil size={16}/>草稿箱<span className="spacer"/><small>{drafts}</small></button>}
     <nav>
       {!!pinned.length && <><div className="section-label"><Pin size={12}/>置顶</div>{pinned.map(row)}</>}
       <div className="section-label">项目<span className="spacer"/>
@@ -72,6 +75,6 @@ export function Sidebar({ data, active, open, back, next, collapse, search, pref
       const name=String(new FormData(event.currentTarget).get('name')).trim()
       if (name) { rename(editing.id,name); edit(undefined) }
     }}><input name="name" defaultValue={editing.title} maxLength={80} aria-label="会话名称" required/>
-      <p className="muted">仅在当前页面生效，不修改 Pi 原始记录。</p><button className="primary">保存</button></form></Modal>}
+      <p className="muted">在当前标签页中保存，不修改 Pi 原始记录。</p><button className="primary">保存</button></form></Modal>}
   </aside>
 }

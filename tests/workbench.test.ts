@@ -10,6 +10,7 @@ function fixture() {
   const started: Turn[] = []
   const barrier = Promise.withResolvers<void>()
   const driver = demoDriver()
+  driver.coding = false
   driver.run = async turn => { started.push(turn); await barrier.promise }
   return { started, barrier, bench: new Workbench(driver, vi.fn()) }
 }
@@ -51,6 +52,7 @@ describe('单进程会话协调器', () => {
       if (i < 204) bench.start({...prompt,thread:id})
     }
     expect(bench.snapshot(id).selected?.messages).toHaveLength(200)
+    expect(bench.page(id,bench.snapshot(id).selected?.offset).messages).toHaveLength(5)
     await bench.close()
   })
   it('初始化前取消不发请求，关闭后不再接单', async () => {

@@ -6,12 +6,15 @@ import { promisify } from 'node:util'
 import { expect, it } from 'vitest'
 
 /** 在空 HOME 的独立进程中加载 SDK，避免继承个人凭据、项目设置和运行时单例。 */
-it('Pi SDK 连接本地模拟供应商，恢复上下文，续聊派生文件且不改写原文件', async () => {
+it.each([
+  ['fixture','pi-fixture-ok','恢复上下文，派生会话且不改写原文件'],
+  ['coding-fixture','red-approval-green-ok','停止、拒绝和批准后真实修改两个文件，运行测试并验证 Git 差异'],
+])('Pi SDK %s · %s · %s', async (fixture, marker) => {
   const home = await mkdtemp(join(tmpdir(),'workbench-pi-'))
   try {
-    const {stdout} = await promisify(execFile)(process.execPath, ['--import','tsx','tests/fixture.ts'], {
+    const {stdout} = await promisify(execFile)(process.execPath, ['--import','tsx',`tests/${fixture}.ts`], {
       env: { HOME: home, USERPROFILE: home, PATH: process.env.PATH, PI_CODING_AGENT_DIR:join(home,'agent'), PI_SKIP_VERSION_CHECK:'1' }, timeout:20000,
     })
-    expect(stdout).toContain('pi-fixture-ok')
+    expect(stdout).toContain(marker)
   } finally { await rm(home,{recursive:true,force:true}) }
 }, 25000)

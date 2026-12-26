@@ -1,17 +1,40 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { devNull } from 'node:os'
+import { stat } from 'node:fs/promises'
 import type { Review } from '../../packages/protocol'
 
 /** 只接受服务端确定的工作区，禁用外部 Diff/文本转换；超时和超大输出显式失败，不显示残缺的审查结果。 */
-const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)('git', [
-  '--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'color.ui=false', ...args,
-], { cwd, timeout: 5000, maxBuffer: 2 * 1024 * 1024 })).stdout
+const git = async (cwd: string, ...args: string[]) => {
+  const {stdout} = await promisify(execFile)('git', [
+    '--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'color.ui=false', ...args,
+  ], { cwd, timeout:5000, maxBuffer:2*1024*1024, encoding:'buffer' })
+  // 严格解码，不把非法文件名字节映射到名称碰巧含替代字符的其他工作树。
+  return decodeGit(stdout)
+}
+
+/** Git 路径不能丢失 BOM 或非法字节。无法完整表示时拒绝本次目录或差异读取。 */
+export function decodeGit(bytes: Buffer) {
+  return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes)
+}
 
 /** 非仓库或 Git 不可用不影响对话。仅在用户主动展开变更时读取文件差异。 */
 export async function branch(cwd: string) {
   try { return (await git(cwd, 'symbolic-ref', '--short', 'HEAD')).trim() }
   catch { return null }
+}
+
+/** 只在用户显式选择 --worktrees 时展开已存在的工作树，不创建、删除或切换任何检出。 */
+export async function worktrees(cwd: string) {
+  const output = await git(cwd,'worktree','list','--porcelain','-z')
+  const paths: string[] = []
+  for (const record of output.split('\0\0')) {
+    const [entry,...details] = record.split('\0')
+    if (!entry.startsWith('worktree ') || details.includes('bare') || details.some(d => d.startsWith('prunable'))) continue
+    const path = entry.slice(9)
+    if (await stat(path).then(s=>s.isDirectory(),()=>false)) paths.push(path)
+  }
+  return paths
 }
 
 /** 比较选定目录下相对 HEAD 的暂存及未暂存变更。未跟踪文件只列名称，不读取内容。 */

@@ -1,0 +1,34 @@
+/* 辅助操作沿用主栏中性色。审批靠近输入区但不覆盖停止按钮，长参数和长文件单独滚动。 */
+.approval { padding:14px 16px; margin-bottom:12px; border:1px solid var(--stroke); border-radius:16px; max-height:42dvh; overflow:auto; font-size:13px }
+.approval strong,.approval footer,.draft-row,.pagination { display:flex; gap:8px; align-items:center }
+.approval pre { unicode-bidi:isolate; white-space:pre-wrap; overflow-wrap:anywhere; padding:10px 12px; margin:10px 0; border-radius:10px; background:var(--soft) }
+.approval footer { justify-content:flex-end; margin-top:10px }
+.approval .primary { margin:0 }
+/* 原生全尺寸内容视图的左上角由 macOS 信号灯占用，浏览器布局不预留此空间。 */
+:root[data-desktop] :is(.rail,.collapsed .bar) { padding-left:82px }
+.current-access { flex:none }
+/* 终端内容始终按纯文本展示。审批位于输出与输入之间，持续运行时停止按钮固定可见。 */
+.terminal-log { flex:1; overflow:auto; padding:24px 0 }
+.terminal-log pre { white-space:pre-wrap; overflow-wrap:anywhere; margin:16px 0 }
+.terminal-input { flex:none; order:2; margin-bottom:16px }
+.terminal-input form { display:flex; align-items:center; padding:10px 14px; border:1px solid var(--stroke); border-radius:16px; gap:10px; box-shadow:var(--shadow) }
+.terminal-input input { flex:1; font:13px/1.6 ui-monospace,monospace }
+.waiting,.composer-bar .coding { color:light-dark(#8d5600,#ffc36f) }
+.queue { padding:10px 16px 0; font-size:12px; color:var(--sub) }
+.draft-row .row { min-width:0; flex:1 }
+.skill { width:100%; flex-direction:column; align-items:stretch; padding:10px; white-space:normal; overflow-wrap:anywhere }
+.file-search { margin:4px 15px 8px; background:var(--soft); padding:8px 10px; border-radius:9px; font-size:13px }
+.file-search:focus { outline:1px solid var(--stroke) }
+.files .review-body { flex:1 }
+.files .row { padding:0 8px; font-size:13px }
+.files footer { display:flex; padding:12px; justify-content:flex-end; border-top:1px solid var(--line) }
+.source { white-space:pre; tab-size:2; width:max-content }
+.pagination { color:var(--sub); font-size:13px; justify-content:center; flex-wrap:wrap }
+.pagination button { padding:4px 8px }
+@container(max-width:500px) {
+  .composer-bar .permission span { display:inline }
+  .composer-bar .permission svg:last-child,.composer-bar .level svg { display:none }
+  .composer-bar .model { flex:1; min-width:0; justify-content:flex-end }
+  .approval { max-height:38dvh }
+}
+@media(max-height:545px) { .stage:not(.welcome) { overflow:auto } .approval { flex-shrink:0; max-height:32dvh } .conversation { min-height:66px } }

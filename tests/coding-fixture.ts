@@ -1,0 +1,145 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { join } from 'node:path'
+import { setTimeout as pause } from 'node:timers/promises'
+import { piDriver } from '../apps/server/pi'
+import { server } from '../apps/server/http'
+import { Workbench } from '../apps/server/workbench'
+
+/**
+ * 真实端到端验收夹具：只模拟供应商协议，不模拟 Pi、Git、审批器、命令或磁盘写入。
+ * 只允许新建的隔离 HOME。脚本只给出下列固定操作；批准前必须比对操作和完整参数。
+ */
+const home=process.env.HOME!
+assert.match(home,/workbench-pi-[\w-]+$/)
+assert.equal(process.env.PI_CODING_AGENT_DIR,join(home,'agent'))
+const root=join(await realpath(home),'order-lab')
+await mkdir(root)
+const agent=join(home,'agent')
+await mkdir(agent)
+await mkdir(join(root,'.pi/skills/check-order'),{recursive:true})
+await writeFile(join(root,'.pi/skills/check-order/SKILL.md'),'---\nname: check-order\ndescription: Check order totals\n---\nVerify tax rounding.\n')
+await writeFile(join(root,'AGENTS.md'),'Always use integer cents. Fixture marker: local-order-rules.')
+await writeFile(join(root,'price.mjs'),'export const cents = n => Math.floor(n * 100)\n')
+await writeFile(join(root,'order.mjs'),"import { cents } from './price.mjs'\nexport const total = items => items.reduce((sum,n)=>sum+cents(n), 1)\n")
+await writeFile(join(root,'order.test.mjs'),"import { total } from './order.mjs'\nimport assert from 'node:assert/strict'\nassert.equal(total([1.259,2.256]),352)\nassert.equal(total([]),0)\nconsole.log('order-ok')\n")
+const git=(...args:string[])=>execFileSync('git',args,{cwd:root,encoding:'utf8',env:{...process.env,GIT_CONFIG_NOSYSTEM:'1'}})
+git('init','-q','-b','main'); git('add','.')
+git('-c','user.name=Fixture','-c','user.email=fixture@example.org','commit','-qm','base')
+const test=()=>spawnSync(process.execPath,['--test','order.test.mjs'],{cwd:root,encoding:'utf8'})
+assert.notEqual(test().status,0,'基线必须能复现缺陷')
+const steps = [
+  {name:'read',params:{path:'price.mjs'}},
+  {name:'edit',params:{path:'price.mjs',edits:[{oldText:'Math.floor',newText:'Math.round'}]}},
+  {name:'edit',params:{path:'order.mjs',edits:[{oldText:'cents(n), 1)',newText:'cents(n), 0)'}]}},
+  {name:'bash',params:{command:'node --test order.test.mjs',timeout:10}},
+]
+let count=0,verified=false,context=false
+const upstream=createServer(async(req,res)=>{
+  let body=''
+  for await (const chunk of req) body+=chunk
+  const data=JSON.parse(body)
+  const index=data.messages.filter((m:{role:string})=>m.role==='tool').length
+  const previous=data.messages.at(-1)
+  const refused=previous?.role==='tool' && JSON.stringify(previous).includes('not approved')
+  if (body.includes('local-order-rules')) context=true
+  count++
+  const step=refused ? undefined : steps[index]
+  if (index===steps.length) verified=JSON.stringify(previous).includes('order-ok')
+  const delta=step?{role:'assistant',tool_calls:[{index:0,id:`call_${count}`,type:'function',function:{name:'wb_'+step.name,arguments:JSON.stringify(step.params)}}]}
+    :{role:'assistant',content:refused?'已拒绝，未执行。':verified?'两个文件已修改，测试通过。':'未能验证，请检查。'}
+  res.writeHead(200,{'content-type':'text/event-stream'})
+  for (const [d,reason] of [[delta,null],[{},step?'tool_calls':'stop']]) {
+    res.write(`data: ${JSON.stringify({id:`local-${count}`,model:'fixture',created:1,object:'chat.completion.chunk',choices:[{index:0,delta:d,finish_reason:reason}]})}\n\n`)
+  }
+  res.end('data: [DONE]\n\n')
+})
+upstream.listen(0,'127.0.0.1'); await once(upstream,'listening')
+try {
+  const address=upstream.address()
+  assert(address && typeof address!=='string')
+  await writeFile(join(agent,'models.json'),JSON.stringify({providers:{local:{baseUrl:`http://127.0.0.1:${address.port}/v1`,api:'openai-completions',apiKey:'fixture',models:[{id:'fixture'}]}}}))
+  const driver=await piDriver([root],true,true,{resources:true,terminal:true})
+  const project=driver.projects[0]
+  assert.equal(project.skills?.[0]?.name,'check-order')
+  assert.equal(project.instructions,true)
+  if (process.argv.includes('--interactive')) {
+    // 供浏览器只在临时目录复测。服务不在普通测试中常驻，信号到达后先释放 Pi 再关模拟端点。
+    const app=await server(driver)
+    console.log(await app.listen({host:'127.0.0.1',port:0}))
+    await new Promise<void>(resolve=>{process.once('SIGTERM',resolve);process.once('SIGINT',resolve)})
+    await app.close()
+  } else {
+    const bench=new Workbench(driver,()=>{})
+    const request={project:project.id,model:'local/fixture',access:'coding' as const,level:'off' as const,text:'修复订单总价并测试'}
+    async function wait(id:string) {
+      for (let i=0;i<300;i++) {
+        const t=bench.snapshot(id).selected!
+        if (t.approval || !t.runId) return t
+        await pause(20)
+      }
+      throw new Error('等待受控工具或最终回复超时')
+    }
+    try {
+      const cancelled=bench.start(request)
+      const first=await wait(cancelled)
+      assert.equal(first.approval?.name,'read',JSON.stringify(first.messages))
+      bench.stop(cancelled,first.runId!)
+      assert.equal((await wait(cancelled)).phase,'stopped')
+      const denied=bench.start(request)
+      const read=await wait(denied)
+      bench.decide(denied,read.runId!,read.approval!.id,true)
+      const edit=await wait(denied)
+      assert.equal(edit.approval?.name,'edit')
+      bench.decide(denied,edit.runId!,edit.approval!.id,false)
+      assert((await wait(denied)).messages.some(m=>m.text.includes('未获批准')))
+      assert.equal(git('status','--porcelain'),'')
+      const id=bench.start(request)
+      for (const expected of steps) {
+        const {runId,approval,messages}=await wait(id)
+        assert.equal(approval?.name,expected.name,JSON.stringify(messages))
+        assert.deepEqual(JSON.parse(approval!.params),expected.params)
+        bench.decide(id,runId!,approval!.id,true)
+      }
+      const result=await wait(id)
+      assert.equal(result.phase,'done',JSON.stringify(result.messages))
+      assert(verified && context,'需要在模型请求中看到真实的命令结果与项目指令')
+      assert.equal(test().status,0)
+      assert.deepEqual(git('diff','--name-only').trim().split('\n'),['order.mjs','price.mjs'])
+      assert((await driver.review(project.id)).diff.includes('Math.round'))
+      assert((await readFile(join(root,'order.mjs'),'utf8')).includes('cents(n), 0)'))
+      // 终端与聊天共享项目写锁和审批，但不经过模型。所有命令仅作用于本夹具。
+      const before=count
+      const shell=bench.snapshot().threads.find(t=>t.terminal)!.id
+      assert.throws(()=>bench.start({...request,thread:shell}),/不能混用/)
+      async function runCommand(text:string,allow:boolean) {
+        const key=randomUUID()
+        bench.command(shell,text,key)
+        assert.throws(()=>bench.start(request),/已有编码任务/)
+        const t=await wait(shell)
+        assert.equal(t.approval?.name,'终端 · bash')
+        assert.deepEqual(JSON.parse(t.approval!.params),{command:text,timeout:120})
+        bench.decide(shell,t.runId!,t.approval!.id,allow)
+        const result=await wait(shell)
+        assert.equal(bench.command(shell,text,key),shell)
+        assert(!bench.snapshot(shell).selected?.runId)
+        return result
+      }
+      const no=await runCommand('printf denied',false)
+      assert(!no.messages.some(m=>m.role==='output'))
+      const nonzero=await runCommand('printf fail; exit 7',true)
+      assert.equal(nonzero.phase,'failed')
+      assert.equal(nonzero.messages.at(-1)?.text,'退出码 7')
+      const command=await runCommand('node --test order.test.mjs',true)
+      assert.equal(command.phase,'done')
+      assert(command.messages.some(m=>m.role==='output' && m.text.includes('order-ok')))
+      assert.equal(command.messages.at(-1)?.text,'退出码 0')
+      assert.equal(count,before,'终端不应向模型发请求')
+      console.log('red-approval-green-ok')
+    } finally { await bench.close() }
+  }
+} finally { upstream.closeAllConnections();upstream.close() }

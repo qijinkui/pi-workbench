@@ -3,19 +3,26 @@ export const levels = ['off', 'low', 'medium', 'high'] as const
 export type Level = typeof levels[number]
 export type Access = 'chat' | 'coding'
 export type Phase = 'running' | 'stopping' | 'stopped' | 'done' | 'failed'
-export interface Project { id: string; name: string; branch: string | null }
+export interface SkillInfo { name: string; description: string }
+export interface Project { id: string; name: string; branch: string | null; skills?: SkillInfo[]; instructions?: boolean }
+export interface Approval { id: string; name: string; params: string; escaped?: boolean; expires: number }
 export interface Model { id: string; name: string; provider: string }
 export interface Summary {
   id: string; project: string; title: string; updated: number; phase: Phase; runId?: string
+  waiting?: boolean; model?: string; level?: Level; started?: number; terminal?: boolean
 }
-export interface Message { role: 'user' | 'assistant' | 'tool' | 'notice'; text: string }
-export interface Thread extends Summary { messages: Message[] }
+export interface Message { role: 'user' | 'assistant' | 'tool' | 'notice' | 'output' | 'status'; text: string }
+export interface Page { offset: number; messages: Message[] }
+export interface Thread extends Summary, Page { approval?: Approval; queued?: string; access?: Access }
+/** 未受理返回 null；不回显原始消息，也不能凭回执重新授权。 */
+export interface Receipt { id: string | null }
 export interface Snapshot {
   instance: string; demo: boolean; coding: boolean; projects: Project[]; models: Model[]
   threads: Summary[]; selected?: Thread
 }
 export interface Prompt {
   project: string; thread?: string; text: string; model: string; level: Level; access: Access
+  requestId?: string; after?: string
 }
 export interface Review { diff: string; status: string; branch: string | null }
 

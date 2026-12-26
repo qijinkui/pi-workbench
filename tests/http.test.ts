@@ -1,4 +1,5 @@
 import { once } from 'node:events'
+import { randomUUID } from 'node:crypto'
 import WebSocket from 'ws'
 import { execFileSync } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -23,6 +24,7 @@ it('请求必须来自本地工作台；断开页面后任务仍可从快照恢�
     expect((await fetch(origin+'/api/state')).status).toBe(403)
     expect((await fetch(origin+'/api/state',{headers:{...headers, origin:'https://example.org'}})).status).toBe(403)
     expect((await fetch(origin+'/api/review/missing',{headers})).status).toBe(404)
+    expect((await fetch(origin+'/api/terminal/0',{method:'POST',headers,body:'{}'})).status).toBe(403)
     const endpoint = new URL('/events', origin)
     endpoint.protocol = 'ws:'
     const socket = new WebSocket(endpoint, { origin })
@@ -40,6 +42,35 @@ it('请求必须来自本地工作台；断开页面后任务仍可从快照恢�
     expect(result.selected.messages[0].text).toBe('test')
     expect((await fetch(`${origin}/api/stop/${id}/${result.selected.runId}`,{method:'POST',headers,body:'{}'})).status).toBe(204)
   } finally { await app.close() }
+})
+
+/** 模拟注册回执后响应丢失；查询接口只返回 id，不返回用户消息或审批参数。 */
+it('桌面实例拒绝未持票的连接，刷新后可用回执恢复原线程',async()=>{
+  const ticket=randomUUID()
+  const app=await server(demoDriver(),false,ticket)
+  const origin=await app.listen({host:'127.0.0.1',port:0})
+  try {
+    const client={'x-workbench':'1'}
+    expect((await fetch(origin+'/api/state',{headers:client})).status).toBe(403)
+    const auth={...client,cookie:`pw_session=${ticket}`}
+    const {instance}=await (await fetch(origin+'/api/state',{headers:auth})).json()
+    const headers={...auth,origin,'content-type':'application/json','x-workbench-instance':instance}
+    const requestId=randomUUID()
+    const receipt=async()=> (await fetch(`${origin}/api/receipt/${requestId}`,{headers})).json()
+    expect(await receipt()).toEqual({id:null})
+    const body=JSON.stringify({requestId,project:'atlas',text:'private',model:'GPT-5.4',access:'coding',level:'off'})
+    const result=await fetch(origin+'/api/prompt',{method:'POST',headers,body})
+    const {id}=await result.json()
+    expect(await receipt()).toEqual({id})
+    const {selected}=await (await fetch(origin+'/api/state?thread='+id,{headers})).json()
+    expect(selected.access).toBe('coding')
+    expect(selected.approval.name).toContain('read')
+    const decide=()=>fetch(`${origin}/api/approval/${id}/${selected.runId}/${selected.approval.id}`,{method:'POST',headers,body:'{"allow":false}'})
+    expect((await decide()).status).toBe(204)
+    expect((await decide()).status).toBe(409)
+    const page=await (await fetch(origin+'/api/history/0?from=2',{headers})).json()
+    expect(page.offset).toBe(2)
+  } finally {await app.close()}
 })
 
 it('审查包含已暂存和未暂存差异，未跟踪文件只读名称', async () => {
