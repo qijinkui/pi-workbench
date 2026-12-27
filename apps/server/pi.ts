@@ -3,10 +3,12 @@ import { basename, dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 import {
   createAgentSession, createExtensionRuntime, formatSkillsForPrompt, ModelRuntime,
-  getAgentDir, loadProjectContextFiles, SessionManager, SettingsManager, type ResourceLoader, type Skill,
+  getAgentDir, loadProjectContextFiles, SessionManager, SettingsManager, type AgentSession, type ResourceLoader, type Skill,
 } from '@earendil-works/pi-coding-agent'
 import { defaults, type Project } from '../../packages/protocol'
-import { Catalog } from './catalog'
+import { Catalog, globalSettings } from './catalog'
+import { bindModelNetwork, installRouter } from './model-network'
+import { assistantIssue, classify, problems, rememberIssue, type ModelIssue } from './model-failure'
 import { gatewayCatalog, gatewayId, gatewayRuntime } from './gateways'
 import { installedSkills, management, resolveInput } from './management'
 import { enabledModels, PreferenceStore } from './preferences'
@@ -16,7 +18,7 @@ import { branch, review, worktrees } from './git'
 import { preview, trackedFiles } from './files'
 import { guardedTools } from './tools'
 import { localCommand } from './terminal'
-import { UserError, type Driver } from './workbench'
+import { UserError, type Driver, type Turn } from './workbench'
 
 interface Resources { skills: Skill[]; agentsFiles: Array<{path:string; content:string}> }
 
@@ -51,6 +53,107 @@ function canonical(path:string):string {
 }
 
 /**
+ * 首问进入 SDK 才接受一条纯文本引导；它不能更换模型、工具或审批器。SDK 展示队列到 user 事件
+ * 才移除，底层队列可能已经消费。撤回必须同时核对两层且同步清空，不能把已交付的消息退回重发。
+ * 返回幂等关闭函数：失败后阻止新引导和迟到入队，未交付正文由 Workbench 收尾保留。
+ */
+function steering(session:AgentSession,turn:Turn,authorize:()=>void){
+  const {signal}=turn
+  let closed=false
+  turn.onSteer?.(async text=>{
+    if(!session.isStreaming||signal.aborted||closed)throw new UserError('当前轮次不可引导',409)
+    authorize()
+    if(await session.steer(text)!=='queued')throw new UserError('当前轮次不可引导',409)
+    // steer 经过异步输入钩子才真正入队。若失败封口发生在这期间，必须再次清掉迟到的输入。
+    if(closed||signal.aborted)session.clearQueue()
+  },text=>{
+    const [message,...rest]=session.agent.peekQueuedMessages()
+    if(closed||signal.aborted||rest.length||message?.role!=='user'||!Array.isArray(message.content)||message.content.length!==1||
+      message.content[0].type!=='text'||message.content[0].text!==text||session.pendingMessageCount!==1||
+      session.getSteeringMessages()[0]!==text)return false
+    session.clearQueue()
+    return true
+  })
+  return ()=>{
+    if(closed)return
+    closed=true;turn.onSteer?.(undefined);session.clearQueue()
+  }
+}
+
+/**
+ * 记录单轮 SDK 最后一次回答。HTTP 状态只在所属 assistant 的结束事件消费一次，不存响应体或头。
+ * 同一输入的压缩恢复可以用成功覆盖中间失败；失败后的新引导不能掩盖前一个请求。仅在 prompt
+ * 彻底结束时写终态。主动取消由上层统一收尾，调用方无论成功与否都必须释放 session。
+ */
+async function prompt(session:AgentSession,turn:Turn,text:string,authorize:()=>void){
+  const {signal,append}=turn,manager=session.sessionManager,previous=manager.getLeafId()
+  let issue:ModelIssue|undefined='incomplete',status:number|undefined,streamed=false
+  let closeSteering:(()=>void)|undefined,aborting:Promise<void>|undefined
+  const cancel=()=>{session.clearQueue();aborting=session.abort().catch(()=>{session.dispose()})}
+  const onResponse=session.agent.onResponse
+  session.agent.onResponse=(response,current)=>{
+    status=response.status
+    return onResponse?.(response,current)
+  }
+  const detach=session.subscribe(e=>{
+    if(e.type==='message_start'){
+      streamed=false
+      if(e.message.role==='user'){
+        issue='incomplete';status=undefined
+        if(closeSteering)turn.steered?.()
+        else closeSteering=steering(session,turn,authorize)
+      }
+    }
+    // 自动压缩不是模型正文，也没有工具块，单独归入当前段已知用量，不增加消息数。
+    if(e.type==='compaction_end'&&e.result?.usage)turn.measure?.({role:'compaction',usage:e.result.usage})
+    if(e.type==='message_update'&&e.assistantMessageEvent.type==='text_delta'){
+      streamed=true;append('assistant',e.assistantMessageEvent.delta)
+    }
+    if(e.type==='tool_execution_start'){
+      const target=e.args?.path??e.args?.command
+      append('tool',`${e.toolName.replace(/^wb_/,'')}${typeof target==='string'?` · ${target.slice(0,180)}`:''}`)
+    }
+    if(e.type==='tool_execution_end'&&e.isError){
+      const value=e.toolName.replace(/^wb_/,'')
+      append('notice',`${value} 执行未完成`,{kind:'incomplete',value})
+    }
+    if(e.type!=='message_end')return
+    if(e.message.role==='assistant'){
+      const reason=e.message.stopReason,failed=assistantIssue(e.message,status)
+      issue=failed??(reason==='stop'?undefined:'incomplete')
+      status=undefined
+      // SDK 在 agent_end 后仍可能消费排队引导。同步封口，不打断同一输入的压缩恢复。
+      if(failed)closeSteering?.()
+      if(!streamed&&reason!=='error'&&reason!=='aborted'){
+        for(const part of e.message.content)if(part.type==='text')append('assistant',part.text)
+      }
+    }
+    // 先补齐非流式回答，再封口这一条正文；否则会被误认为下一条回答的流式首片。
+    turn.measure?.(e.message)
+  })
+  try{
+    signal.throwIfAborted()
+    signal.addEventListener('abort',cancel,{once:true})
+    authorize()
+    try{await session.prompt(text)}catch(error){
+      signal.throwIfAborted()
+      if(error instanceof UserError)throw error
+      issue=classify(error,status)
+    }
+    signal.throwIfAborted()
+    if(issue){
+      if(closeSteering)rememberIssue(manager,issue,previous)
+      throw new UserError(problems[issue])
+    }
+  }finally{
+    signal.removeEventListener('abort',cancel)
+    closeSteering?.()
+    await aborting
+    detach();session.agent.onResponse=onResponse
+  }
+}
+
+/**
  * 自动发现只建立对话映射，绝不把历史头中的 cwd 直接当成项目授权。显式目录才允许 Git、
  * 工具、终端及项目资源。模型与外部历史动态刷新，运行任务始终持有独立的 SDK 生命周期。
  */
@@ -76,6 +179,8 @@ export async function piDriver(paths: string[], coding: boolean, historyEnabled:
     if(!catalog.settingsReady||config.disabledModels.includes(selected.id)||!gateway&&reserved(selected.provider))throw new UserError('原供应商或模型已停用，请刷新',409)
     return {config,gateway}
   }
+  // 首轮同步即可能访问回环活动桥，不能等到第一条模型消息才隔离本机连接。
+  installRouter()
   const index=new SessionIndex(roots,options.piWebPort??0)
   let storage:string|undefined
   const owned=new Set<string>()
@@ -163,14 +268,21 @@ export async function piDriver(paths: string[], coding: boolean, historyEnabled:
     verify: (id,version)=>{index.verify(id,version)},
     load: id=>index.load(id),
     async run(turn) {
-      const {id,input,signal,append} = turn
+      const {id,input,signal} = turn
       const cwd = byProject.get(input.project)
       if (!cwd || !statSync(cwd,{throwIfNoEntry:false})?.isDirectory()) throw new UserError('工作区不可用，请检查目录')
       const selected = driver.models.find(m => m.id === input.model)
       if (!selected) throw new UserError('所选模型已不可用，请重新选择')
       const {gateway}=authorized(selected)
       const modelRuntime = gateway?await gatewayRuntime([gateway],signal,()=>authorized(selected)):await ModelRuntime.create({ signal,allowModelNetwork:false })
+      let network:ReturnType<typeof bindModelNetwork>
       try {
+        // 每轮重新读取全局配置，不能用项目的 .pi/settings.json 选择代理，也不改变独立网关的网络策略。
+        if(!gateway){
+          const settings=globalSettings()
+          if(settings.drainErrors().length)throw new UserError('Pi 设置读取失败，已暂停同步和发送。')
+          network=bindModelNetwork(modelRuntime,signal,settings.getGlobalSettings().httpProxy)
+        }
         // 排队期间可能撤销登录。按最新认证目录重新验证，禁止用 getModel 的静态目录兜底。
         const available=await modelRuntime.getAvailable(selected.provider,{signal})
         const model=available.find(m=>m.id===selected.name && m.provider===selected.provider)
@@ -209,62 +321,9 @@ export async function piDriver(paths: string[], coding: boolean, historyEnabled:
         const instructions=[config.instructions,listing].filter(Boolean).join('\n\n')
         const { session } = await createAgentSession({
           cwd, model, modelRuntime, sessionManager: manager, resourceLoader: isolatedResources({skills:[],agentsFiles:context?.agentsFiles??[]},instructions),
-          settingsManager: SettingsManager.inMemory({ retry: { enabled: false } }),
+          // 会话重试与供应商重试是两层；请求可能已经受理，不额外预热或自动重放。
+          settingsManager: SettingsManager.inMemory({retry:{enabled:false,provider:{maxRetries:0}},cacheWarming:'off'}),
           thinkingLevel: continuing?undefined:input.level, tools, customTools,
-        })
-        // 先绑定订阅再发消息；初始化期间也可能已收到停止。prompt 完成或抛错后都要解绑。
-        let aborting: Promise<void> | undefined
-        const cancel = () => { session.clearQueue();aborting = session.abort().catch(() => { session.dispose() }) }
-        let failed = false, truncated = false
-        let streamed = false
-        // 只有首次用户消息已经进入当前 SDK 轮次才开放 Steer。它不更换模型、工具或审批器。
-        // 以用户消息事件而非队列长度确认交付；指令只允许普通正文，不运行可展开的技能或模板。
-        let initial=true
-        const detach = session.subscribe(e => {
-          if (e.type === 'message_start') {
-            streamed=false
-            if (e.message.role==='user') {
-              if (initial) {
-                initial=false
-                turn.onSteer?.(async text=>{
-                  if (!session.isStreaming || signal.aborted) throw new UserError('当前轮次不可引导',409)
-                  authorized(selected)
-                  if(await session.steer(text)!=='queued')throw new UserError('当前轮次不可引导',409)
-                },text=>{
-                  // AgentSession 的展示队列要到 message_start 才移除，Agent 可能早已取走消息。
-                  // 本实例只在 SDK 中排一条纯文本引导，必须同时命中两层并同步清除，不能跨 await。
-                  const [message,...rest]=session.agent.peekQueuedMessages()
-                  if(signal.aborted||rest.length||message?.role!=='user'||!Array.isArray(message.content)||message.content.length!==1||
-                    message.content[0].type!=='text'||message.content[0].text!==text||session.pendingMessageCount!==1||
-                    session.getSteeringMessages()[0]!==text)return false
-                  session.clearQueue()
-                  return true
-                })
-              } else turn.steered?.()
-            }
-          }
-          // 自动压缩不是模型正文，也没有工具块，单独归入当前段已知用量，不增加消息数。
-          if (e.type==='compaction_end' && e.result?.usage) turn.measure?.({role:'compaction',usage:e.result.usage})
-          if (e.type === 'message_update' && e.assistantMessageEvent.type === 'text_delta') {
-            streamed = true
-            append('assistant', e.assistantMessageEvent.delta)
-          }
-          if (e.type === 'tool_execution_start') {
-            const target = e.args?.path ?? e.args?.command
-            append('tool',`${e.toolName.replace(/^wb_/,'')}${typeof target==='string' ? ' · '+target.slice(0,180) : ''}`)
-          }
-          if (e.type === 'tool_execution_end' && e.isError) {
-            const value=e.toolName.replace(/^wb_/,'')
-            append('notice', `${value} 执行未完成`,{kind:'incomplete',value})
-          }
-          if (e.type === 'message_end' && e.message.role === 'assistant') {
-            // 工具循环或 SDK 自动恢复可能产生多条 assistant 消息，只依据最后一次结束原因判定。
-            truncated = e.message.stopReason === 'length'
-            failed = ['error', 'aborted'].includes(e.message.stopReason)
-            if (!streamed && !failed) for (const part of e.message.content) if (part.type === 'text') append('assistant', part.text)
-          }
-          // 先补齐非流式回答，再封口这一条正文；否则会被误认为下一条回答的流式首片。
-          if (e.type==='message_end') turn.measure?.(e.message)
         })
         try {
           signal.throwIfAborted()
@@ -281,20 +340,11 @@ export async function piDriver(paths: string[], coding: boolean, historyEnabled:
           const actual = session.getActiveToolNames()
           if (actual.length !== tools.length || actual.some(n=>!tools.includes(n))) throw new UserError('工具列表与本轮授权不匹配')
           if (session.model?.id !== model.id || session.model.provider !== model.provider) throw new UserError('会话模型与所选模型不符，已取消发送')
-          signal.addEventListener('abort', cancel, { once: true })
-          authorized(selected)
-          await session.prompt(resolved.text)
-          if (truncated) throw new UserError('回复达到模型输出上限，内容已截断。请确认上下文后再继续。')
-          if (failed) throw new UserError('模型请求未完成。请检查 Pi 的供应商授权与网络。')
-        } finally {
-          turn.onSteer?.(undefined)
-          signal.removeEventListener('abort', cancel)
-          session.clearQueue()
-          await aborting
-          detach()
-          session.dispose()
-        }
-      } finally { await modelRuntime.dispose() }
+          await prompt(session,turn,resolved.text,()=>authorized(selected))
+        } finally { session.dispose() }
+      } finally {
+        try{await modelRuntime.dispose()}finally{await network?.destroy()}
+      }
     },
   }
   await driver.refresh!(true,new AbortController().signal)

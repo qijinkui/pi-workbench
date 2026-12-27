@@ -55,6 +55,15 @@
 3. 外部来源版本变动时清理对应正文缓存。旧版分页及首次续聊请求返回冲突。首次编辑将模型、思考深度和来源版本与草稿正文一起保存；模型或档位失效时禁发，来源更新后须确认新上下文，来源删除后仍可读取草稿全文。派生只复制内存中迁移后的快照，不对来源执行 SDK 的末尾换行修补。原会话、派生副本和本地任务各有独立标识，回执指向实际受理线程。模型不可用时不替换发送目标。已保存上下文可能包含界面未展示的工具结果。
 4. 外站只能导航到 Web 版顶层 `GET /`，不能跨站访问 API、脚本、WebSocket 或 iframe。桌面票据仍覆盖首页。握手失败后写完响应再回收套接字。
 
+## 模型网络与失败恢复（0.5.3）
+
+1. Pi CLI 的代理初始化不属于 SDK 启动契约。部分 Node 版本加载 SDK 后会替换内置调度器。`model-network.ts` 在第一次同步前安装一次 Undici 分流器。规范化的 `localhost`、127/8、IPv6 回环及其 IPv4 映射回环形式固定直连。仅判断字面地址，不做额外 DNS 查询。其余非模型请求委托给原调度器。
+2. 普通模型在每轮开始时读取环境和 Pi 全局配置，不读项目设置。按协议取小写变量、大写变量、全局 `httpProxy`。Undici 在没有 HTTPS 代理时可回退到 HTTP 代理，排除项使用 `no_proxy` 或 `NO_PROXY`。代理 URL 只接受 HTTP(S) 和根路径，配置无效则拒绝发送。工作台不写 Pi 代理设置，也不导入系统 PAC、SOCKS 或 macOS 系统代理。
+3. `AsyncLocalStorage` 只覆盖普通 Pi 的 `stream` / `streamSimple` 及其异步鉴权链，不包住工具执行和整个 `session.prompt`。每轮独立连接池，先释放会话，等待 runtime 完成已开始的凭据更新，再销毁代理池。工作台网关继续执行自己的端点与授权策略。此处不保证使用其他网络栈的适配器遵守 Undici 路由。
+4. 配置代理时，Codex 不先发 WebSocket，直接走 SSE。普通 Codex SSE 拒绝重定向；实际请求同时绑定本轮、SDK 操作与请求信号，收到错误头后等待正文也能取消。关闭会话重试、供应商重试和预热。SDK 同一输入的上下文压缩恢复和无代理时的传输回退不同于重放历史消息。
+5. `pi.ts` 只保留当前 HTTP 状态码。`model-failure.ts` 从该状态和有界错误特征选择固定公开提示，不回显诊断、地址、响应头和错误原文。429 采用中性提示，只有明确证据才报额度耗尽。失败时清空 SDK 尚未接收的引导，关闭后来的入队；Workbench 保留未交付原文。主动取消优先。同一输入恢复后以最后一次回答为准，工具调用本身不代表最终成功。
+6. `sessions.ts` 用同一投影重建摘要和消息。可见分支每段只显示最后的失败，没有正文也显示。必要时在工作台管理的会话中写 `pi-workbench:model-failure-v1`：紧随失败消息补充枚举，或在 SDK 隐藏失败回答、没有最终回答时绑定本段输入 ID。它是非上下文 `custom`，不是隐藏的 `custom_message`，不能取代成功回答、恢复隐藏正文或改写原历史。SDK 自己的 JSONL 仍可能含原始错误，不应作为脱敏日志分享。
+
 ## 故障语义
 
 | 场景 | 预期行为 |
@@ -88,7 +97,9 @@ ditto -xk "$out"/*.zip "$qa"
 node tests/desktop.mjs "$qa/Pi Workbench.app"
 ```
 
-预期出现以下九项结果：
+预期出现以下十项结果：
+
+- `desktop-proxy-timeout-history-ok`：包内 Node 在未设 `NO_PROXY` 时直连本机状态桥。WebKit 展示无正文的历史连接超时，不展示底层错误；切换模型后派生请求经测试代理，只有一次 CONNECT。
 
 - `desktop-resources-cold-restart-ok`：两个独立的包内 Node 进程共享临时 HOME。第一个只保存供应商、默认模型、档位、插件、工具和指令，第二个冷启动后验证真实模型请求、权限收缩与项目 MCP 枚举。
 
@@ -108,6 +119,13 @@ node tests/desktop.mjs "$qa/Pi Workbench.app"
 `tests/management-fixture.ts` 和 `mcp-peer.mjs` 验证真实 SDK 的工具列表、引导顺序、独立侧聊、后续轮次无工具、双传输握手、撤权与子进程退出。`tests/controls.test.ts` 覆盖统计、回执、取消竞态、版本冲突、配置保护、无状态协议拒绝和 HTTP DELETE。
 
 `tests/language.test.tsx` 覆盖公开错误、提示来源、系统语言、用量和审批期间的投递边界。`tests/settings.test.ts` 覆盖类型边界、键盘、提醒过期与并发冲突；`tests/settings-fixture.ts` 验证迁移、双实例认证与工具访问。`tests/gateway-stream-fixture.ts` 通过三个回环协议端点核对同名模型路由、认证头、探测与正式请求的指令隔离及流式回答。`tests/gateway-fixture.ts` 另测重定向、损坏配置和撤权。分项证据与限制见[设置验收矩阵](settings-acceptance.md)。
+
+## 0.5.3 模型请求验收
+
+- `corepack pnpm exec vitest run tests/model-failure.test.ts tests/pi.test.ts tests/running.test.ts`：验证分类、分支、隐藏、压缩、元数据不进入模型上下文，以及实时和历史侧聊排除 `pending` / `deferred` 等未完成回答。
+- `tests/network-fixture.ts`：真实 SDK、临时用户目录、合成身份与仅转发到本机的 CONNECT 代理。对照 Codex 分片成功、401、429、307、上下文溢出、响应头前及错误正文中取消、引导未交付、重启和派生。断言第二地址零请求、隧道关闭、来源字节不变。用 Node 24.3.0 和 24.24.0 分别执行。
+- `tests/proxy-fixture.ts`：`openssl` 在临时 HOME 生成短期证书，仅测试子进程信任。两套独立代理并发访问同一对保留域名，各自验证 HTTPS 和 SDK 过期凭据刷新。取消一路后内存凭据仍完成轮换，但该路不发推理请求。没有更改系统信任或真实 Pi 账号。
+- Chromium 独立测试窗：中英文核对旧超时、401、429、自动压缩未恢复、已排队引导和停止。五次合成输入对应五次上游调用，无额外重定向及引导投递。状态桥、OAuth 刷新端和模型响应均为本地模拟，不代表公网账号和额度可用。
 
 ## 0.5.2 运行中输入验收
 

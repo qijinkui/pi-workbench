@@ -15,7 +15,8 @@ export function finishText(rows:Message[],reason?:string){
   const last=rows.at(-1)
   if(!last)return
   for(const row of rows)hold(row)
-  if(reason==='length'||reason==='aborted'||reason==='error')return
+  // 用户行和旧历史可以没有终态。已声明但还在等待、延迟或失败的回答一律不当成可分享正文。
+  if(reason!==undefined&&reason!=='stop'&&reason!=='toolUse')return
   if(rows.length===1)groups.delete(last)
   else groups.set(last,rows)
 }

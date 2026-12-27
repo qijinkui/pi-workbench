@@ -20,6 +20,14 @@ Open **http://127.0.0.1:31415** on a trusted single-user machine. With no argume
 
 The app follows saved messages and reads activity IDs from the optional local Pi Web status endpoint. It cannot observe unsaved tokens or approve or stop another process's work. Continuing an external thread creates a separate session. Use the refresh button to rescan sessions and models. If the model or thinking level becomes unavailable, choose a replacement before sending. If the source changes while you write, review the new context and confirm it. If it disappears, open the draft to copy its full text.
 
+## If a model request fails (0.5.3)
+
+**A connection timeout does not mean your login expired.** Check the network, proxy and `NO_PROXY` exclusions first. Coding permission does not affect the connection. If the response stopped partway through, check what arrived before sending anything again.
+
+- For ordinary Pi model requests, Workbench checks `http_proxy` / `https_proxy`, then their uppercase equivalents, then Pi's global `httpProxy` setting. Use a trusted HTTP(S) proxy. Local loopback requests stay local. Workbench does not read a project's proxy settings or discover system proxies.
+- Finder may not inherit temporary shell variables. Start the Web service in the configured shell or use Pi's global setting. Restart after changing the launch environment. With a proxy configured, Codex uses HTTP streaming (SSE) without a WebSocket attempt. Codex SSE does not follow redirects.
+- Authentication, access denial, request limits and context overflow have separate messages. A 429 alone does not prove that you ran out of credit. Reopening saved failures does not resend them. Unsent text stays in the current instance; copy it before closing.
+
 ## While a task runs (0.5.2)
 
 Start a task in Workbench and type in the main composer. You don't need coding access to use these controls.
@@ -84,7 +92,7 @@ corepack pnpm start --workspace /absolute/path/to/a/trusted/project --history --
 - Closing a side tab doesn't cancel the task. Recover its draft in the draft list. Open the right workspace with ⌘/Ctrl+J for activity, usage, changes, files, terminal and a script-disabled HTTPS preview. Sites may refuse embedding.
 - Expand process statistics for recorded token and cache usage. The collapsed price excludes the separate final answer. Expanded estimates include the answer and attributable tool and compaction usage, not a complete provider invoice.
 - Inspect tracked UTF-8 files up to 256 KiB. Hidden paths, symlinks and common key filenames are excluded. This is not a secret scanner. Git review shows tracked changes against HEAD and untracked names, without staging or restoring files.
-- Run `corepack pnpm accept` for type checking, a Web build, isolated Git and SDK tests with a scripted local provider, and a production dependency audit. `corepack pnpm accept:mac` also builds and verifies a relocated Mac bundle, including a WebKit model switch, fork, language changes during approval, and four launches to verify saved English and Chinese settings. Rebuild and restart after UI changes.
+- Run `corepack pnpm accept` for type checking, a Web build, isolated Git and SDK tests with a scripted local provider, and a production dependency audit. The HTTPS proxy test needs `openssl` on PATH to generate a one-time test certificate. `corepack pnpm accept:mac` also builds and verifies a relocated Mac bundle, including a WebKit model switch, fork, language changes during approval, and four launches to verify saved English and Chinese settings. Rebuild and restart after UI changes.
 
 Arbitrary extension execution, subagent management, interactive PTYs and automatic updates are not included. See [architecture and acceptance tests](docs/architecture.md) (Chinese).
 

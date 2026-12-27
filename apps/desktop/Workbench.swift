@@ -338,7 +338,9 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
               window.pwStage=3;type('桌面派生验证');return 'typed'}
             if(window.pwStage===3&&input.value==='桌面派生验证'&&!send.disabled){
               window.pwStage=4;return 'fixture-update'}
-            if(window.pwStage===4&&stale&&revoked&&send.disabled&&q('article')?.innerText.includes('外部追加')){
+            // 只在合成夹具中校验旧历史的零正文超时，不能用通用授权提示冒充分类，不能回显底层错误。
+            if(window.pwStage===4&&stale&&revoked&&send.disabled&&q('article')?.innerText.includes('外部追加')&&
+               q('article .notice')?.innerText.includes('连接模型服务超时')&&!q('article').innerText.includes('UND_ERR')){
               window.pwStage=5;q('[aria-label="返回"]').click();return 'back'}
             if(window.pwStage===5&&input.value==='默认模型草稿'&&revoked&&send.disabled){
               window.pwStage=6;q('[aria-label="前进"]').click();return 'forward'}

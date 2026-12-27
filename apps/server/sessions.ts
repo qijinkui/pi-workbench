@@ -7,6 +7,7 @@ import { levels, type Level, type Message, type Summary, type SyncInfo } from '.
 import { UserError } from './workbench'
 import { ProcessMeter } from './metrics'
 import { finishText } from './background'
+import { failureMarker, modelOutcomes, problems } from './model-failure'
 
 /** 持久化标记只用于识别背景边界、禁止递归侧聊和继承编码权限，不授予任何会话控制权。 */
 export const sideMarker='pi-workbench:side-v1'
@@ -104,25 +105,36 @@ async function inspect(path:string,version:string,roots:string[],signal:AbortSig
   const {cwd,session,manager}=parse(raw)
   const stat=await lstat(path,{bigint:true})
   if (revision(stat)!==version) throw new Error('changed during read')
+  return {path,cwd,session,info:summarize(manager,path,cwd,session,version,Number(stat.mtimeMs))}
+}
+
+/** 仅处理已核验的活动分支。摘要与正文用同一套终态投影，不因有 JSONL 文件就判为成功。 */
+function summarize(manager:SessionManager,path:string,cwd:string,session:string,version:string,updated:number):Summary {
   const branch=manager.getBranch()
-  let model:string|undefined,level:Level|undefined,first:string|undefined
+  let model:string|undefined,level:Level|undefined,first:string|undefined,mayHaveFailure=false
   for (const e of branch) {
+    // SDK 隐藏了最后一次失败或首个回答前直接抛错时，custom 可能是唯一可见的失败依据。
+    if (e.type==='custom'&&e.customType===failureMarker) mayHaveFailure=true
     if (e.type==='model_change') model=`${e.provider}/${e.modelId}`
     if (e.type==='thinking_level_change' && levels.includes(e.thinkingLevel as Level)) level=e.thinkingLevel as Level
     if (e.type!=='message') continue
     const m=e.message
     if (m.role==='user' && !first) first=text(m.content).trim().split('\n',1)[0]
     // 优先保留用户明确选择的虚拟模型，而非其后端某次路由的物理模型。
-    if (m.role==='assistant' && !model && m.provider && m.model) model=`${m.provider}/${m.model}`
+    if (m.role==='assistant') {
+      if(!model&&m.provider&&m.model)model=`${m.provider}/${m.model}`
+      // 常见无错误历史直接走原索引快路径；仅有可疑终态时构建 SDK 可见投影，避免大历史重复分配。
+      if(m.stopReason!=='stop'&&m.stopReason!=='toolUse')mayHaveFailure=true
+    }
   }
   // 同名的真实标题不能被当成占位符翻译，只有确实缺少名称和首条输入时才打标。
   const name=manager.getSessionName() || first
   const side=branch.some(e=>e.type==='custom_message'&&e.customType===sideMarker||e.type==='custom'&&e.customType==='pi-web:side')
   // 只有身份条目才代表子代理；父会话也会写同前缀的 -status、-result 和 -notification。
   const noSide=branch.some(e=>e.type==='custom'&&e.customType==='pi-web:subagent')
-  return {path,cwd,session,info:{id:`pi:${opaque(JSON.stringify([cwd,path,session]))}`,project:opaque(cwd),title:(name||'Pi 会话').slice(0,60),...(!name&&{untitled:true}),
-    updated:Number(stat.mtimeMs),phase:'done',revision:version,model,level,forked:!!manager.getHeader()?.parentSession,
-    ...(side&&{side}),...(noSide&&{noSide})}}
+  return {id:`pi:${opaque(JSON.stringify([cwd,path,session]))}`,project:opaque(cwd),title:(name||'Pi 会话').slice(0,60),...(!name&&{untitled:true}),
+    updated,phase:mayHaveFailure?modelOutcomes(manager).phase:'done',revision:version,model,level,forked:!!manager.getHeader()?.parentSession,
+    ...(side&&{side}),...(noSide&&{noSide})}
 }
 
 /** 默认扫描 SDK 的一级项目目录；自定义 sessionDir 是平铺目录。限定工作区只枚举对应目录并再核对 header。 */
@@ -168,8 +180,9 @@ export class SessionIndex {
             try {
               const version=revision(await lstat(path,{bigint:true}))
               const previous=this.byPath.get(path)
-              const source=previous?.info.revision===version ? previous : this.excluded.get(path)===version ? undefined :
-                await inspect(path,version,this.roots,signal)
+              let source:Source|undefined
+              if(previous?.info.revision===version)source=previous
+              else if(this.excluded.get(path)!==version)source=await inspect(path,version,this.roots,signal)
               if (source && (!this.roots.length || this.roots.includes(source.cwd))) files.set(path,source)
               else excluded.set(path,version)
             } catch { skipped++ }
@@ -192,7 +205,8 @@ export class SessionIndex {
     }
     this.byPath=files;this.byId=byId;this.excluded=excluded;this.custom=custom
     this.history=history.sort((a,b)=>b.updated-a.updated)
-    this.sync={scope:this.sync.scope,bridge:!this.port?'off':active?'connected':'unavailable',
+    const bridge=active?'connected':'unavailable'
+    this.sync={scope:this.sync.scope,bridge:this.port?bridge:'off',
       unmatched:active && !this.roots.length?active.size-matched.size:undefined,
       skipped:skipped||undefined,warning:skipped?`有 ${skipped} 项会话或目录暂时无法读取，将自动重试。`:undefined}
   }
@@ -232,8 +246,8 @@ export class SessionIndex {
     const fd=openSync(path,'wx',0o600)
     try {
       try {
-        writeFileSync(fd,JSON.stringify(target.getHeader())+'\n')
-        for (const entry of snapshot.getEntries()) writeFileSync(fd,JSON.stringify(entry)+'\n')
+        writeFileSync(fd,`${JSON.stringify(target.getHeader())}\n`)
+        for (const entry of snapshot.getEntries()) writeFileSync(fd,`${JSON.stringify(entry)}\n`)
       } finally { closeSync(fd) }
       this.verify(id,source.info.revision)
       return SessionManager.open(path,this.custom,cwd)
@@ -247,7 +261,7 @@ export class SessionIndex {
     let meter=new ProcessMeter(0)
     // 投影与 SDK 活动上下文一致，保留 context_edit 的隐藏语义。按原始条目顺序归属独立用量，
     // 避免投影把最新压缩摘要移动到开头后，费用错误归入最早一轮。被裁掉的分支不参与统计。
-    const visible=new Map(manager.buildSessionProjection().entries.map(e=>[e.sourceEntry.id,e.messages]))
+    const {visible,notices}=modelOutcomes(manager)
     for (const entry of manager.getBranch()) {
       const projected=visible.get(entry.id)
       if (!projected) continue
@@ -281,6 +295,9 @@ export class SessionIndex {
         // 失败片段在原会话仍可查看，但与实时回答使用同一完整性判定，重启或普通派生不能丢掉标记。
         finishText(fragments,m.stopReason)
       }
+      // 即使没有文本分片也必须呈现失败。提示不计入用量、不参与侧聊、也不写回来源会话。
+      const issue=notices.get(entry.id)
+      if(issue)out.push({role:'notice',text:problems[issue],display:{kind:'problem'}})
     }
     meter.finish(out)
     return out

@@ -29,7 +29,7 @@ function headers(s:ServerSpec,generation?:string) {
   if(generation&&generation!==auth?.generation)throw new UserError('登录身份已变更，请重新审批',409)
   const token=s.bearerEnv?variable(s.bearerEnv):auth?.token
   if(s.oauth&&!token)throw new UserError('请先登录 MCP 服务',409)
-  return {...values(s.headers),...(token && {Authorization:'Bearer '+token})}
+  return {...values(s.headers),...(token && {Authorization:`Bearer ${token}`})}
 }
 
 /**
@@ -43,7 +43,7 @@ async function connected<T>(server:ServerSpec,cwd:string,signal:AbortSignal,run:
   if(server.oauth&&!generation)throw new UserError('请先登录 MCP 服务',409)
   authorize?.()
   const deadline=AbortSignal.any([signal,AbortSignal.timeout(10000)])
-  const client=new McpClient({name:'pi-workbench',version:'0.5.2',connectTimeoutMs:4000,requestTimeoutMs:6000})
+  const client=new McpClient({name:'pi-workbench',version:'0.5.3',connectTimeoutMs:4000,requestTimeoutMs:6000})
   const transport=server.transport==='stdio' ? new StdioTransport({command:server.target,args:server.args,cwd:directory(cwd,server.cwd),
     inheritEnv:false,env:{...values(server.variables),PATH:'/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin'},maxMessageBytes:1048576,maxStderrBytes:2048,closeTimeoutMs:750}) :
     new StreamableHttpTransport({url:server.target,headers:headers(server,generation),openGetStream:false,maxMessageBytes:1048576,reconnect:{maxRetries:0},
@@ -108,7 +108,7 @@ export function mcpTools(cwd:string,turn:Turn,store:PreferenceStore):ToolDefinit
       if(server.oauth&&!generation)throw new UserError('请先登录 MCP 服务',409)
       const action=tool?'tools/call':'tools/list'
       const card=JSON.stringify({server,action,tool,arguments:args},null,2)
-      if (!await turn.approve?.('MCP · '+action,card,signal)) throw new Error('MCP not approved. Do not retry.')
+      if (!await turn.approve?.(`MCP · ${action}`,card,signal)) throw new Error('MCP not approved. Do not retry.')
       signal.throwIfAborted()
       const authorize=()=>{
         const {config}=store.read()
@@ -122,6 +122,6 @@ export function mcpTools(cwd:string,turn:Turn,store:PreferenceStore):ToolDefinit
         if (result.isError) throw new Error('MCP failed')
         return (result.content??[]).filter(c=>c.type==='text').map(c=>c.text).join('\n') || JSON.stringify(result.structuredContent??{})
       },generation,authorize)
-      return {content:[{type:'text',text:text.length>32768?text.slice(0,32768)+'\n[truncated]':text}],details:{}}
+      return {content:[{type:'text',text:text.length>32768?`${text.slice(0,32768)}\n[truncated]`:text}],details:{}}
     }}]
 }

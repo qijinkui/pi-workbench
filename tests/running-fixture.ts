@@ -25,7 +25,7 @@ const source=SessionManager.create(root)
 source.appendModelChange('local','primary');source.appendMessage({role:'user',content:'saved-source',timestamp:Date.now()})
 source.appendCustomMessageEntry('fixture','hidden-149',false)
 // 磁盘上的失败回答仍需展示，但不可把这几类半条内容作为完整历史交给侧聊。
-for(const stopReason of ['error','aborted','length'] as const){
+for(const stopReason of ['error','aborted','length','pending','deferred'] as const){
   source.appendMessage({role:'assistant',content:[{type:'text',text:`partial-${stopReason}`}],api:'openai-completions',provider:'local',model:'primary',
     timestamp:Date.now(),stopReason,usage:{input:1,output:1,cacheRead:0,cacheWrite:0,totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}})
 }
@@ -107,7 +107,7 @@ try{
       assert.equal(calls[5].split('frozen reference').length,2);assert.match(calls[5],/parent-447/)
       assert.doesNotMatch(calls[5],/tool-result-153|real-steer|later-|project-only-712/)
       const saved=driver.history.find(t=>t.external)!
-      assert.equal(state(saved.id).messages.filter(m=>m.text.startsWith('partial-')).length,3)
+      assert.equal(state(saved.id).messages.filter(m=>m.text.startsWith('partial-')).length,5)
       const branch=bench.start({...prompt,thread:saved.id,revision:saved.revision,text:'side-on-source',delivery:'side'})
       assert.equal((await wait(bench,branch)).phase,'done');assert.match(calls[6],/saved-source/);assert.doesNotMatch(calls[6],/hidden-149|partial-/)
       assert.equal(await readFile(path,'utf8'),original)

@@ -82,7 +82,7 @@ it('背景不含流式半条、未提交消息、工具与审批；服务端拒�
     expect(()=>bench.start(q)).toThrow('发起侧聊');await Promise.resolve()
     const parent=turns[0]
     // 展示提示能把一条回答分成两行，但交付边界由 SDK 决定。完成前不取任一片，完成后要整体取回。
-    for(const stopReason of ['length','aborted','error']){
+    for(const stopReason of ['length','aborted','error','pending','deferred']){
       parent.append('assistant',`partial-${stopReason}`);parent.measure?.({role:'assistant',stopReason})
     }
     parent.append('assistant','ans');parent.append('notice','steer failed')

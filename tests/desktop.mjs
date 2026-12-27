@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { appendFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -50,6 +51,7 @@ const upstream=createServer(async(req,res)=>{
     res.end('data: [DONE]\n\n');return
   }
   requests++
+  assert(!body.includes('UND_ERR_CONNECT_TIMEOUT')&&!body.includes('连接模型服务超时'))
   const model=JSON.parse(body).model
   const valid=body.includes('reply-to-bundle') && !body.includes('默认模型草稿') && (requests===1?model==='offline':
     model===nonce && body.includes('桌面派生验证') && body.includes('bundle-response') && body.includes('外部追加'))
@@ -61,6 +63,19 @@ const upstream=createServer(async(req,res)=>{
     res.write(`data: ${JSON.stringify(event)}\n\n`)
   }
   res.end('data: [DONE]\n\n')
+})
+
+/** 只连接同一夹具的回环端口。桌面冷启动后既要直连活动桥，又要经环境代理访问保留域名。 */
+const proxy=createServer((_,res)=>{res.writeHead(400);res.end()}),tunnels=[]
+proxy.on('connect',(req,client,head)=>{
+  tunnels.push(req.url);assert.equal(req.url,'desktop.invalid:80');assert(!req.headers.authorization)
+  const peer=connect(upstream.address().port,'127.0.0.1',()=>{
+    client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+    if(head.length)peer.write(head)
+    peer.pipe(client);client.pipe(peer)
+  })
+  client.on('error',()=>peer.destroy());peer.on('error',()=>client.destroy())
+  client.once('close',()=>peer.destroy());peer.once('close',()=>client.destroy())
 })
 
 /** 首个服务只负责保存；第二个服务使用全新实例、随机票据和相同临时目录，必须能实际解析插件、连接并发出模型请求。 */
@@ -165,8 +180,10 @@ try {
   const original=join(folder,(await readdir(folder))[0])
   const before=await readFile(original,'utf8')
   sessionId=JSON.parse(before.split('\n')[0]).id
+  proxy.listen(0,'127.0.0.1');await once(proxy,'listening')
   const live=exec(join(app,'Contents/MacOS/Workbench'),['--fixture-test'],{
-    env:{...env,PW_FIXTURE_ID:nonce,PW_FIXTURE_PORT:String(upstream.address().port)},cwd:home,timeout:40000})
+    env:{...env,PW_FIXTURE_ID:nonce,PW_FIXTURE_PORT:String(upstream.address().port),
+      NODE_USE_ENV_PROXY:'1',HTTP_PROXY:`http://127.0.0.1:${proxy.address().port}`},cwd:home,timeout:40000})
   // 用 WebKit 的固定阶段标记替代延时猜测。只有测试进程能改本次临时目录，应用只能通过真实同步察觉变动。
   const changes=async()=>{
     const lines=createInterface({input:live.child.stdout})
@@ -177,10 +194,13 @@ try {
         const prev=JSON.parse(before.trimEnd().split('\n').at(-1))
         const entry={type:'message',id:randomUUID().slice(0,8),parentId:prev.id,timestamp:new Date().toISOString(),
           message:{role:'user',content:'外部追加',timestamp:Date.now()}}
-        const extra=`${JSON.stringify(entry)}\n`
+        const error={...entry,id:randomUUID().slice(0,8),parentId:entry.id,message:{role:'assistant',model:'offline',provider:'fixture',
+          api:'openai-completions',stopReason:'error',errorMessage:'fetch failed UND_ERR_CONNECT_TIMEOUT',timestamp:Date.now(),content:[],
+          usage:{input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}}}
+        const extra=`${JSON.stringify(entry)}\n${JSON.stringify(error)}\n`
         expected+=extra;await appendFile(original,extra)
         const config=join(agent,'models.json'),settings=JSON.parse(await readFile(config,'utf8'))
-        settings.providers.fixture.models=[{id:nonce}]
+        settings.providers.fixture.models=[{id:nonce}];settings.providers.fixture.baseUrl='http://desktop.invalid/v1'
         await writeFile(`${config}.next`,JSON.stringify(settings));await rename(`${config}.next`,config)
       } else if (stage==='fixture-remove') {
         assert.equal(requests,2);assert.equal(await readFile(original,'utf8'),expected)
@@ -197,7 +217,8 @@ try {
     if (live.child.exitCode===null && live.child.signalCode===null) live.child.kill('SIGTERM')
     await live.catch(()=>{})
   }
-  assert.equal(requests,2)
+  assert.equal(requests,2);assert.deepEqual(tunnels,['desktop.invalid:80'])
+  console.log('desktop-proxy-timeout-history-ok')
   // 两种语言各自保存、冷启动复验。四个进程仅共享测试 HOME，不复用端口、WebKit 存储或 HTTP 票据。
   // 启动自检还核对来自主框架的语言消息、菜单树标题与快捷键，不能只看 DOM 的 lang。
   let saved
@@ -225,6 +246,6 @@ try {
   console.log('desktop-live-model-fork-ok')
   console.log('desktop-webkit-sdk-restart-ok')
 } finally {
-  upstream.closeAllConnections();upstream.close()
+  proxy.closeAllConnections();proxy.close();upstream.closeAllConnections();upstream.close()
   await rm(home,{recursive:true,force:true})
 }
