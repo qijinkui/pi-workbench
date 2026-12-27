@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto'
 import {once} from 'node:events'
 import {expect,it,vi} from 'vitest'
 import {defaults,type Prompt,type Thread} from '../packages/protocol'
-import {deliveryState,runKeys,sharesContext} from '../apps/web/src/running'
+import {deliveryState,recallPlan,runKeys,sharesContext} from '../apps/web/src/running'
 import {Workbench,type Turn} from '../apps/server/workbench'
 import {demoDriver} from '../apps/server/demo'
 import {server} from '../apps/server/http'
@@ -118,6 +118,36 @@ it('外部活动只能派生已核验的独立背景，取最近完整消息，�
   }finally{await bench.close()}
 })
 
+it('逐条取回计入分隔符和原输入的 UTF-16 长度，不为大队列创建不可发送的草稿',()=>{
+  const a='a'.repeat(31000),b='🧭'.repeat(15500),queue={steering:'x',followUps:[a,b]}
+  expect(recallPlan(queue,'old').fits).toBe(false)
+  expect(recallPlan(queue,'old',1)).toEqual({text:b,fits:true})
+  expect(recallPlan(queue,'a'.repeat(28998),0).fits).toBe(true)
+  expect(recallPlan(queue,'a'.repeat(28999),1).fits).toBe(false)
+  expect(recallPlan(queue,'old',2).fits).toBe(false)
+  expect(recallPlan(queue,'old','steer')).toEqual({text:'x',fits:true})
+})
+
+it('逐条按版本与位置撤回，未选中的引导不触碰 SDK，同键重放不能误删下一条',async()=>{
+  const driver=demoDriver(),recall=vi.fn(()=>true),ready=Promise.withResolvers<void>()
+  driver.run=async turn=>{
+    turn.onSteer?.(async()=>{},recall);ready.resolve();await once(turn.signal,'abort')
+  }
+  const bench=new Workbench(driver,vi.fn()),id=bench.start(input),state=()=>bench.snapshot(id).selected!
+  try{
+    await ready.promise
+    const run=state().runId!,key=randomUUID()
+    for(const text of ['guide','one','two','one','tail'])bench.start({...input,thread:id,after:run,delivery:text==='guide'?'steer':'followUp',text})
+    const rev=state().queueRevision!
+    bench.recall(id,run,rev,key,1);bench.recall(id,run,rev,key,1)
+    expect(()=>bench.recall(id,run,rev,key,0)).toThrow('更换参数')
+    expect(()=>bench.recall(id,run,rev,randomUUID(),1)).toThrow('队列已变化')
+    expect(recall).not.toHaveBeenCalled();expect(state()).toMatchObject({steering:'guide',followUps:['one','one','tail']})
+    bench.recall(id,run,state().queueRevision!,randomUUID(),'steer')
+    expect(recall).toHaveBeenCalledOnce();expect(state().steering).toBeUndefined();expect(state().followUps).toEqual(['one','one','tail'])
+  }finally{await bench.close()}
+})
+
 /** HTTP 断线后的查证只靠回执，重放同键也不能误删后来入队的同文消息或改变审批。 */
 it('撤回端点校验实例、轮次、代次和请求键，不退化成 Stop 或批准',async()=>{
   const app=await server(demoDriver(),false),origin=await app.listen({host:'127.0.0.1',port:0})
@@ -131,6 +161,7 @@ it('撤回端点校验实例、轮次、代次和请求键，不退化成 Stop �
     expect(before.approval).toBeDefined()
     for(const delivery of ['followUp','steer','followUp'])expect((await request('prompt',{...input,thread:id,after:run,delivery})).status).toBe(202)
     const key=randomUUID(),body={requestId:key,revision:(await state()).queueRevision}
+    for(const slot of [-1,2,0.1,'0',null,{},false])expect((await request(path,{...body,slot})).status).toBe(409)
     expect((await request(path,body,'old')).status).toBe(409)
     expect((await request(path,{...body,requestId:0})).status).toBe(400)
     expect((await request(`recall/${id}/old`,body)).status).toBe(409)

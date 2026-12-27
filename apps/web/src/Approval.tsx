@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState,useEffect,useRef } from 'react'
 import { ShieldQuestion } from 'lucide-react'
 import type { Thread } from '../../../packages/protocol'
 import { api } from './state'
@@ -12,16 +12,23 @@ export function Approval({ thread, refresh, demo }: {thread:Thread; refresh:()=>
   const [pending,setPending]=useState(false)
   const [error,fail]=useState(false)
   const {t,text}=useText()
-  const ticket=thread.approval!
+  const ticket=thread.approval!,sending=useRef(false)
+  // 倒计时只用于提示，绝不自动决定。休眠恢复、跨窗口确认和到期判断由服务端同一张票据裁决。
+  const [now,tick]=useState(Date.now)
+  const seconds=Math.max(0,Math.ceil((ticket.expires-now)/1000))
+  useEffect(()=>{
+    const id=window.setInterval(()=>tick(Date.now()),1000)
+    return ()=>clearInterval(id)
+  },[ticket.id])
   // 固定的演示和终端前缀来自工作台；工具标识、MCP 操作名及完整授权参数不翻译。
   const name=thread.terminal&&ticket.name==='终端 · bash'?`${t('terminal')} · bash`:
     demo&&ticket.name==='演示 · read'?text('演示 · read','Demo · read'):ticket.name
   async function decide(allow:boolean) {
-    if (pending) return
-    setPending(true)
+    if (sending.current||Date.now()>=ticket.expires){refresh();return}
+    sending.current=true;setPending(true)
     try { await api(`approval/${encodeURIComponent(thread.id)}/${thread.runId}/${ticket.id}`,{allow}) }
     catch { fail(true) }
-    finally { refresh(); setPending(false) }
+    finally { refresh(); sending.current=false;setPending(false) }
   }
   return <section className="approval column" aria-label={t('attention')}>
     <strong><ShieldQuestion size={16}/>{text(`允许这次 ${name} 操作？`,`Allow this ${name} operation?`)}</strong>
@@ -29,7 +36,8 @@ export function Approval({ thread, refresh, demo }: {thread:Thread; refresh:()=>
     <pre dir="ltr">{ticket.params}</pre>
     <small>{demo?t('demo'):text('操作以当前系统用户执行，不限于项目目录。请检查完整参数；两分钟未确认将拒绝。','Runs as your system user, not confined to the project. Check all parameters. Expires in two minutes.')}</small>
     {error && <div role="alert" className="notice">{text('审批结果未确认，请先刷新核对。','Approval unconfirmed. Refresh and check the task first.')}</div>}
-    <footer><button disabled={pending} className="secondary" onClick={()=>decide(false)}>{t('deny')}</button>
-      <button className="primary" disabled={pending} onClick={()=>decide(true)}>{t('allow')}</button></footer>
+    <footer><small className={seconds<20?'red':''}>{seconds?text(`剩余 ${seconds} 秒`,`${seconds}s left`):text('已过期','Expired')}</small><span className="spacer"/>
+      <button type="button" disabled={pending||!seconds} className="secondary" onClick={()=>decide(false)}>{t('deny')}</button>
+      <button type="button" className="primary" disabled={pending||!seconds} onClick={()=>decide(true)}>{t('allow')}</button></footer>
   </section>
 }

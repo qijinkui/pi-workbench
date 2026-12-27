@@ -1,7 +1,7 @@
 import { McpClient, StdioTransport, StreamableHttpTransport, STATELESS_PROTOCOL_VERSION, type CallToolResult } from '@earendil-works/pi-mcp'
 import { Type } from 'typebox'
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
-import type { ServerSpec } from '../../packages/protocol'
+import { workbenchVersion, type ServerSpec } from '../../packages/protocol'
 import { UserError, type Turn } from './workbench'
 import { activeServers, type PreferenceStore } from './preferences'
 import { realpathSync, statSync } from 'node:fs'
@@ -43,7 +43,8 @@ async function connected<T>(server:ServerSpec,cwd:string,signal:AbortSignal,run:
   if(server.oauth&&!generation)throw new UserError('请先登录 MCP 服务',409)
   authorize?.()
   const deadline=AbortSignal.any([signal,AbortSignal.timeout(10000)])
-  const client=new McpClient({name:'pi-workbench',version:'0.5.3',connectTimeoutMs:4000,requestTimeoutMs:6000})
+  // 这里只声明客户端构建版本，协议版本仍由 SDK 协商，不能改变无状态协议的拒绝策略。
+  const client=new McpClient({name:'pi-workbench',version:workbenchVersion,connectTimeoutMs:4000,requestTimeoutMs:6000})
   const transport=server.transport==='stdio' ? new StdioTransport({command:server.target,args:server.args,cwd:directory(cwd,server.cwd),
     inheritEnv:false,env:{...values(server.variables),PATH:'/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin'},maxMessageBytes:1048576,maxStderrBytes:2048,closeTimeoutMs:750}) :
     new StreamableHttpTransport({url:server.target,headers:headers(server,generation),openGetStream:false,maxMessageBytes:1048576,reconnect:{maxRetries:0},

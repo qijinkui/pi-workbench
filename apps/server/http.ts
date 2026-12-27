@@ -117,11 +117,18 @@ export async function server(driver: Driver, serveUI = true, desktopTicket?: str
     const {before,from} = req.query
     return bench.page(req.params.id,before===undefined ? undefined : Number(before),from===undefined ? undefined : Number(from),req.query.revision)
   })
+  // 关键词可能是用户正文，避免出现在 URL 和浏览器历史里。只读取当前实例已登记的会话。
+  app.post<{Body:{query:string;ids:string[]}}>('/api/search',async(req,reply)=>{
+    const controller=new AbortController(),cancel=()=>controller.abort()
+    reply.raw.once('close',cancel)
+    try{return await bench.search(req.body?.query,req.body?.ids,controller.signal)}
+    finally{reply.raw.off('close',cancel)}
+  })
   app.get<{ Params:{key:string};Querystring:{attempt?:string} }>('/api/receipt/:key',req=>bench.receipt(req.params.key,req.query.attempt))
   // 背景只读本实例创建的不可变副本，不能凭任意来源 ID 读取父任务。撤回不会停止任务或决定审批。
   app.get<{Params:{id:string}}>('/api/background/:id',req=>bench.background(req.params.id))
-  app.post<{Params:{id:string;run:string};Body:{revision:string;requestId:string}}>('/api/recall/:id/:run',(req,reply)=>{
-    bench.recall(req.params.id,req.params.run,req.body?.revision,req.body?.requestId)
+  app.post<{Params:{id:string;run:string};Body:{revision:string;requestId:string;slot?:number|'steer'}}>('/api/recall/:id/:run',(req,reply)=>{
+    bench.recall(req.params.id,req.params.run,req.body?.revision,req.body?.requestId,req.body?.slot)
     return reply.code(204).send()
   })
   app.post<{Body: Prompt}>('/api/prompt', (req, reply) => reply.code(202).send({ id: bench.start(req.body) }))
@@ -144,6 +151,13 @@ export async function server(driver: Driver, serveUI = true, desktopTicket?: str
   app.post<{Params: { id: string; runId: string }}>('/api/stop/:id/:runId', (req, reply) => {
     bench.stop(req.params.id, req.params.runId)
     return reply.code(204).send()
+  })
+  // 未跟踪内容必须独立授权、明确点击并传入当前实例。路径不进 URL，普通文件接口仍然只认索引。
+  app.post<Scope & {Body:{path:string}}>('/api/untracked/:project',async req=>{
+    const id=req.params.project
+    if(!driver.untracked||!driver.projects.some(p=>p.id===id&&!p.discovered))throw new UserError('请先显式打开可信项目',403)
+    if(typeof req.body?.path!=='string')throw new UserError('文件名无效')
+    return {text:await driver.untracked(id,req.body.path)}
   })
   app.get<{Params: { project: string }}>('/api/review/:project', async req => {
     const id = req.params.project

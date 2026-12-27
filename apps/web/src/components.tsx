@@ -29,7 +29,11 @@ export const Divider = Menu.Separator
 export function Modal({ title, close, children, wide }: { title: string; close: () => void; children: ReactNode; wide?:boolean }) {
   const {t}=useText()
   return <Dialog.Root open onOpenChange={open => { if (!open) close() }}><Dialog.Portal>
-    <Dialog.Overlay className="overlay"/><Dialog.Content className={wide?'modal wide':'modal'} aria-describedby={undefined}>
+    <Dialog.Overlay className="overlay"/><Dialog.Content className={wide?'modal wide':'modal'} aria-describedby={undefined} onOpenAutoFocus={event=>{
+      // Radix 默认聚焦 DOM 中第一个可交互元素（关闭按钮）。搜索、重命名等显式标记输入框优先。
+      const input=(event.currentTarget as HTMLElement).querySelector<HTMLInputElement>('[data-initial-focus]')
+      if(input){event.preventDefault();input.focus();input.select()}
+    }}>
       <header><Dialog.Title>{title}</Dialog.Title><Dialog.Close className="icon" aria-label={t('close')}><X size={16}/></Dialog.Close></header>
       {children}
     </Dialog.Content>

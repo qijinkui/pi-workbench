@@ -6,7 +6,7 @@ import { server } from './http'
 /** 无参数启动连接本机 Pi；指定目录或项目能力时收窄为显式工作区，绝不把权限授予自动发现的项目。 */
 const { values } = parseArgs({ options: {
   desktop: { type: 'boolean' }, demo: { type: 'boolean' }, tools: { type: 'boolean' }, history: { type: 'boolean' },
-  resources: { type: 'boolean' }, worktrees: { type: 'boolean' }, terminal: { type: 'boolean' },
+  resources: { type: 'boolean' }, worktrees: { type: 'boolean' }, terminal: { type: 'boolean' }, untracked: { type:'boolean' },
   port: { type: 'string', default: '31415' }, workspace: { type: 'string', multiple: true }, 'pi-web-port': { type:'string' },
 } })
 const port = Number(values.port)
@@ -26,12 +26,15 @@ if (values.desktop) {
   if (typeof value !== 'string' || !/^[0-9a-f-]{72}$/i.test(value)) throw new Error('桌面连接已关闭或无效')
   ticket = value
 }
+// 未跟踪内容不在普通项目预览权限内；不能因为漏写目录就把启动目录当作用户选中的目录。
+if(values.workspace?.some(path=>!path.trim()))throw new Error('--workspace 目录不能为空')
+if(values.untracked&&!values.workspace?.length)throw new Error('预览未跟踪文件须显式指定 --workspace')
 const discover = !(values.workspace || values.tools || values.resources || values.worktrees || values.terminal)
 const piWebPort = Number(values['pi-web-port'] ?? (discover ? 30141 : 0))
 if (!Number.isInteger(piWebPort) || piWebPort < 0 || piWebPort > 65535) throw new Error('Pi Web 端口无效')
 const driver = values.demo ? (await import('./demo')).demoDriver()
   : await (await import('./pi')).piDriver(discover ? [] : values.workspace ?? [process.cwd()], !!values.tools, discover || !!values.history,
-    { discover, piWebPort, resources:values.resources, worktrees:values.worktrees, terminal:values.terminal })
+    { discover, piWebPort, resources:values.resources, worktrees:values.worktrees, terminal:values.terminal, untracked:values.untracked })
 const app = await server(driver,true,ticket)
 if (disconnected) process.exit(1)
 const url = await app.listen({ host: '127.0.0.1', port })

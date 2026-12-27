@@ -7,23 +7,34 @@ import { join, relative, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { UserError } from './workbench'
 
-/** 目录入口仅来自已选工作区的 Git 索引。未跟踪文件和常见密钥文件不做预览，也不默认注入模型。 */
-export async function trackedFiles(root: string) {
-  const { stdout } = await promisify(execFile)('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', 'ls-files', '-z', '--cached', '--', '.'],
+/** 默认目录仅来自索引；审查面板按启动授权另取未跟踪清单，二者绝不合并。路径由 Git 枚举而非客户端拼接。 */
+async function list(root:string,untracked:boolean){
+  const mode=untracked?['--others','--exclude-standard']:['--cached']
+  const { stdout } = await promisify(execFile)('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', 'ls-files', '-z',...mode, '--', '.'],
     { cwd:root, env:commandEnvironment(process.env), timeout:5000, maxBuffer:8*1024*1024, encoding:'buffer' })
-  return decodeGit(stdout).split('\0').filter(path => path && !path.split('/').some(name =>
+  return decodeGit(stdout).split('\0').filter(path => path && !/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/u.test(path) && !path.split('/').some(name =>
     name.startsWith('.') || /^(auth\.json|credentials.*|id_rsa|id_ed25519|.*\.(pem|key|p12|pfx))$/i.test(name)))
 }
 
-/** 仅接受当前索引中精确匹配的相对路径，拒绝链接、设备、超限内容和非 UTF-8 文本。 */
-export async function preview(root: string, path: string) {
-  if (!path || !(await trackedFiles(root)).includes(path)) throw new UserError('文件不在可预览列表内', 404)
+/** 文件选择与引用只用索引，不能调用未跟踪审查入口。 */
+export const trackedFiles=(root:string)=>list(root,false)
+/** 审查只列非忽略的候选名；内容仍须主动选中并重新验证。 */
+export const untrackedFiles=(root:string)=>list(root,true)
+
+/** 仅接受当前授权清单中精确匹配的相对路径，拒绝链接、设备、超限内容和非 UTF-8 文本。 */
+export async function preview(root: string, path: string,untracked=false) {
+  if (!path || !(await list(root,untracked)).includes(path)) throw new UserError('文件不在可预览列表内', 404)
   const file = join(root, path)
   if (await realpath(file) !== file || relative(root,file).startsWith('..'+sep)) throw new UserError('无法预览符号链接', 403)
   const expected = await lstat(file,{bigint:true})
   if (!expected.isFile()) throw new UserError('只支持普通文件')
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-  try { return await readVerified(file,handle,expected) }
+  try {
+    const value=await readVerified(file,handle,expected)
+    // 读取期间若文件已入库或被加入忽略清单，丢弃结果，不能跨清单悄悄展示。
+    if(untracked&&!(await untrackedFiles(root)).includes(path))throw new UserError('文件正在变化，请刷新重试',409)
+    return value
+  }
   finally { await handle.close() }
 }
 

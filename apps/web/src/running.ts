@@ -2,6 +2,17 @@ import type {InterfaceOptions,Level,Prompt,Thread} from '../../../packages/proto
 import {pair,type Feedback} from './feedback'
 
 export type SendMode='send'|'blank'|NonNullable<Prompt['delivery']>
+export type QueueSlot=number|'steer'
+
+/** 撤回前与落草稿时统一计算换行和 UTF-16 长度。不按文本内容匹配重复消息，索引只在队列同一代有效。 */
+export function recallPlan(thread:Pick<Thread,'steering'|'followUps'>,draft:string,slot?:QueueSlot){
+  const list=thread.followUps??[]
+  let text:string
+  if(slot==='steer')text=thread.steering??''
+  else if(slot!==undefined)text=list[slot]??''
+  else text=[thread.steering,...list].filter(Boolean).join('\n\n')
+  return {text,fits:!!text&&text.length+draft.length+(draft?2:0)<=60000}
+}
 
 /** 侧聊的隐藏背景会随 SDK 历史继续发送，重启后也一样。跨模型续聊和排队须再次确认，空白侧聊不共享。 */
 export function sharesContext(mode:SendMode,thread:Thread|undefined,model:string){

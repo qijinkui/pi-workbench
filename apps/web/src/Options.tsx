@@ -1,5 +1,5 @@
 import {useEffect,useState} from 'react'
-import {defaults,languages,palettes,type InterfaceOptions,type Preferences} from '../../../packages/protocol'
+import {defaults,languages,palettes,workbenchVersion,type InterfaceOptions,type Preferences} from '../../../packages/protocol'
 import {languageNames,useText,type Key} from './locale'
 import {permission,systemAlert} from './interface'
 import type {Translate} from './feedback'
@@ -56,7 +56,7 @@ export function Options({section,config,change,reset,demo}:Props) {
       <p>{text('Shift + Enter 换行；按住 Alt 反转运行中的投递方式。引导（Steer）延续当前权限，排队（Follow-up）在成功后仅以对话运行。','Shift + Enter inserts a newline. Alt reverses delivery. Steer keeps current permissions; follow-ups run as chat only after success.')}</p>
       {checkbox('spellcheck')}{checkbox('expanded')}{checkbox('showContext')}
       <div className="setting-row"><small>⌘B · ⌘J</small><button className="secondary" onClick={reset}>{text('恢复侧边栏宽度','Reset sidebar width')}</button></div>
-      <p>Pi Workbench 0.5.3 · {demo?t('demo'):text('保存不改写 Pi 全局偏好','Pi global settings are unchanged')}</p>
+      <p>Pi Workbench {workbenchVersion} · {demo?t('demo'):text('保存不改写 Pi 全局偏好','Pi global settings are unchanged')}</p>
     </>}
     {section==='appearance'&&<>
       {select('theme',['system','light','dark'])}{select('palette',palettes)}{select('darkPalette',['same',...palettes])}

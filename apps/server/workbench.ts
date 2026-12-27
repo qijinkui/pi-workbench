@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { setImmediate as yieldIO } from 'node:timers/promises'
+import type { Execution, SearchPage } from '../../packages/protocol'
 import { busy, levels, type Background, type Problem, type Display, type Message, type Model, type Page, type Project, type Prompt, type Review, type Snapshot, type Summary, type SyncInfo, type Thread } from '../../packages/protocol'
 import { ApprovalGate } from './approval'
 import { finishText, frozenText, hold } from './background'
@@ -15,6 +17,9 @@ export interface Turn {
   onSteer?:(handler:Steer|undefined,recall?:(text:string)=>boolean)=>void; steered?:()=>void; measure?:(message:Observation)=>void
   background?:Background; side?:boolean
   approve?: (name: string, params: string, signal: AbortSignal) => Promise<boolean>
+  track?:(label:string)=>(result:Execution)=>void
+  /** 只标记本轮受控回执保存失败，不能向已取消的轮次追加调用方提供的正文。 */
+  historyFailed?:()=>void
 }
 export interface Driver {
   demo: boolean; coding: boolean; projects: Project[]; models: Model[]; history: Summary[]
@@ -22,12 +27,13 @@ export interface Driver {
   management?:Pick<ReturnType<typeof management>,'read'|'save'|'probe'> & Partial<ReturnType<typeof management>>
   refresh?(force:boolean,signal:AbortSignal):Promise<boolean>
   verify?(id:string,revision:string):void
-  load(id: string): Message[]
+  load(id: string, search?:boolean): Message[]
   run(turn: Turn): Promise<void>
   command?(turn:Turn):Promise<void>
   review(project: string): Promise<Review>
   files(project: string): Promise<string[]>
   preview(project: string, path: string): Promise<string>
+  untracked?:(project:string,path:string)=>Promise<string>
 }
 
 /** 仅向客户端返回可公开的固定错误；不回传上游凭据、路径和请求信息。 */
@@ -66,6 +72,11 @@ export class Workbench {
   private readonly lifetime=new AbortController()
   private readonly alerts:NonNullable<Snapshot['alerts']>=[]
   private sequence=0
+  private readonly changes=new Map<string,number>()
+  /** 工具与终端不是沙箱，不能按命令文字推测写入范围。只通知显式项目，实际 Git 读取仍由可见面板触发。 */
+  private changedFiles(){
+    for(const p of this.driver.projects)if(!p.discovered)this.changes.set(p.id,(this.changes.get(p.id)??0)+1)
+  }
   private readonly claimed=new Set<number>()
   /** 同一进程多个页面只投递一次系统提醒。原审批结束即删除对应事件，离线重连不能再领取旧提醒。 */
   claimAlert(seq:number) {
@@ -146,6 +157,39 @@ export class Workbench {
     return { offset, messages: list.slice(offset,from===undefined ? cursor : from+200) }
   }
 
+  /**
+   * 用户明确选择正文搜索后，按前端冻结的 ID 顺序逐份读取，不遍历磁盘、污染预览缓存或持久化搜索词。
+   * 仅搜索已投影问答，每会话保留最近一处。逐份让出事件循环，断开即停止；超限、删除、版本冲突计入跳过数。
+   */
+  async search(query:string,ids:string[],signal:AbortSignal):Promise<SearchPage> {
+    if(typeof query!=='string'||!query.trim()||query.length>128||!Array.isArray(ids)||!ids.length||ids.length>6||
+      ids.some(id=>typeof id!=='string'||id.length>100)||new Set(ids).size!==ids.length)throw new UserError('请检查搜索范围和关键词')
+    const needle=query.trim().toLowerCase(),result:SearchPage={hits:[],skipped:0}
+    for(const id of ids){
+      await yieldIO()
+      if(signal.aborted||this.closing)break
+      const info=this.threads.get(id)
+      if(!info||info.terminal){result.skipped++;continue}
+      try{
+        if(info.revision)this.driver.verify?.(id,info.revision)
+        const rows=this.transcripts.get(id)??this.previews.get(id)??this.driver.load(id,true)
+        let remaining=8*1024*1024
+        for(let index=rows.length-1;index>=0;index--){
+          const {role,text}=rows[index]
+          if(role!=='user'&&role!=='assistant')continue
+          remaining-=text.length
+          if(remaining<0){result.skipped++;break}
+          const at=text.toLowerCase().indexOf(needle)
+          if(at<0)continue
+          const left=Math.max(0,at-42),right=at+needle.length+72
+          const excerpt=(left?'…':'')+text.slice(left,right).replace(/\s+/g,' ')+(right<text.length?'…':'')
+          result.hits.push({id,index,role,revision:info.revision,excerpt});break
+        }
+      }catch{result.skipped++}
+    }
+    return result
+  }
+
   /** 复制标签页会共享草稿键。新客户端另核对实际发送时生成的尝试标识，不能认领另一页不同意图的回执。 */
   receipt(key: string,attempt?:string) {
     const record=this.receipts.get(key)
@@ -167,13 +211,15 @@ export class Workbench {
   }
 
   /**
-   * 只撤回用户看到的整批消息。先核对幂等键、轮次和队列代次，再同步检查并清理 SDK，最后清 FIFO。
-   * SDK 已取出、其他窗口增删或轮次切换均拒绝整批；回执只保留操作摘要，不再次缓存用户正文。
+   * 未指定 slot 沿用整批语义，steer 只操作 SDK 引导，数字只移除该版本 FIFO 内对应的一条。
+   * 版本在每次增删时换代，因此相同位置、相同正文的后来消息也不能被旧窗口撤回。清理同步完成，
+   * SDK 已取出时不影响其他排队项；回执摘要绑定所选槽位，不缓存正文。
    */
-  recall(id:string,run:string,revision:string,key:string) {
+  recall(id:string,run:string,revision:string,key:string,slot?:'steer'|number) {
     if(this.closing)throw new UserError('服务正在关闭',503)
     if(typeof key!=='string'||!/^[\da-f-]{36}$/i.test(key))throw new UserError('无效的请求标识')
-    const digest=createHash('sha256').update(JSON.stringify(['recall',id,run,revision])).digest('hex')
+    if(slot!==undefined&&slot!=='steer'&&(!Number.isSafeInteger(slot)||slot<0))throw new UserError('队列已变化或正在交付，请刷新后核对',409)
+    const digest=createHash('sha256').update(JSON.stringify(['recall',id,run,revision,slot])).digest('hex')
     const previous=this.receipts.get(key)
     if(previous){
       if(previous.digest!==digest)throw new UserError('同一请求不可更换参数',409)
@@ -181,9 +227,14 @@ export class Workbench {
     }
     const job=this.jobs.get(id)
     if(!job||job.runId!==run||job.controller.signal.aborted||this.threads.get(id)?.phase!=='running')throw new UserError('运行轮次已变化，请刷新确认',409)
+    const removeSteer=typeof slot!=='number'
     if(job.queueRevision!==revision||(!job.steering&&!job.queue.length)||
-        (job.steering&&!job.recall?.(job.steering.text)))throw new UserError('队列已变化或正在交付，请刷新后核对',409)
-    job.steering=undefined;job.queue.length=0;job.queueRevision=randomUUID()
+        (slot==='steer'&&!job.steering)||(typeof slot==='number'&&slot>=job.queue.length)||
+        (removeSteer&&job.steering&&!job.recall?.(job.steering.text)))throw new UserError('队列已变化或正在交付，请刷新后核对',409)
+    if(removeSteer)job.steering=undefined
+    if(typeof slot==='number')job.queue.splice(slot,1)
+    else if(slot===undefined)job.queue.length=0
+    job.queueRevision=randomUUID()
     this.receipts.set(key,{id,digest});this.changed()
   }
 
@@ -202,7 +253,7 @@ export class Workbench {
   snapshot(id?: string): Snapshot {
     const { projects, models, demo, coding, sync, defaultModel } = this.driver
     // 远端删除时仍返回最新目录，前端保留未发送草稿，但不向已消失的会话继续提交。
-    return { instance:this.instance, projects, models, demo, coding, sync, defaultModel,ui:this.driver.ui,alerts:this.alerts.filter(e=>e.expires>Date.now()),
+    return { instance:this.instance, projects, models, demo, coding, sync, defaultModel,ui:this.driver.ui,untracked:!!this.driver.untracked,changeSeq:Object.fromEntries(this.changes),alerts:this.alerts.filter(e=>e.expires>Date.now()),
       threads:[...this.threads.values()].sort((a,b)=>b.updated-a.updated), selected:id && this.threads.has(id) ? this.thread(id) : undefined }
   }
 
@@ -350,6 +401,8 @@ export class Workbench {
     let meter=new ProcessMeter(messages.length+1,thread.started)
     let freshAssistant=false
     let fragments:Message[]=[],question:Message|undefined
+    const activeTools=new Set<Message>()
+    let lostHistory=false
     const gate = new ApprovalGate(waiting => {
       thread.waiting=waiting
       if(waiting)this.notify(thread,'attention')
@@ -372,6 +425,23 @@ export class Workbench {
     const done = Promise.resolve().then(async () => {
       signal.throwIfAborted()
       const turn:Turn={id,input,signal,append,source:this.forks.get(id),background:this.backgrounds.get(id),side:thread.side,
+        // 以本轮闭包绑定唯一展示行，避免模型给出重复调用 ID 时将结果错配。取消后的终态仍要记录，
+        // 但已收尾的轮次和任何迟到回调都不能覆盖后续工具或改变已展示的结果。
+        historyFailed:()=>{if(thread.runId===runId)lostHistory=true},
+        track:label=>{
+          if(thread.runId!==runId||signal.aborted)return ()=>{}
+          const row:Message={role:'tool',text:label,execution:{state:'waiting'}}
+          activeTools.add(row);messages.push(row);this.changed()
+          return result=>{
+            if(thread.runId!==runId||!activeTools.has(row))return
+            row.execution=result
+            if(result.state!=='running'&&result.state!=='waiting'){
+              activeTools.delete(row)
+              if(result.state!=='denied')this.changedFiles()
+            }
+            this.changed()
+          }
+        },
         onSteer:(handler,recall)=>{if (this.jobs.get(id)===job && !signal.aborted) {job.steer=handler;job.recall=recall;this.changed()}},
         steered:()=>{
           // SDK 取出引导后，取消压缩也可能先写入 user 事件再退出。清队列无法撤回已取出的消息，
@@ -408,7 +478,12 @@ export class Workbench {
       append('notice',failure.message,typeof failure.reason==='string'?{kind:'problem'}:{kind:'exit',code:failure.reason.exit})
     }).finally(() => {
       gate.cancel()
+      for(const row of activeTools)row.execution={state:signal.aborted?'stopped':'unknown'}
+      activeTools.clear()
+      if(job.coding)this.changedFiles()
       meter.finish(messages,Date.now())
+      // 普通增量在取消后丢弃，但已完成的命令可能留下副作用。只在本轮收尾追加一次固定的落盘告警。
+      if(lostHistory)messages.push({role:'notice',text:'工具回执未能保存到历史，请核对当前结果，不要重复执行。',display:{kind:'problem'}})
       if (job.steering) messages.push(undelivered('steer',job.steering.text))
       if (signal.aborted) thread.phase = 'stopped'
       thread.updated = Date.now()

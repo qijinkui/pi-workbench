@@ -7,6 +7,7 @@ import { levels, type Level, type Message, type Summary, type SyncInfo } from '.
 import { UserError } from './workbench'
 import { ProcessMeter } from './metrics'
 import { finishText } from './background'
+import {historyTracker} from './execution-history'
 import { failureMarker, modelOutcomes, problems } from './model-failure'
 
 /** 持久化标记只用于识别背景边界、禁止递归侧聊和继承编码权限，不授予任何会话控制权。 */
@@ -255,20 +256,28 @@ export class SessionIndex {
   }
 
   /** 从复核后的同一代文件恢复活动上下文，读后再次确认，失败交由客户端刷新。 */
-  load(id:string):Message[] {
-    const manager=this.snapshot(this.verify(id))
+  load(id:string,search=false):Message[] {
+    const source=this.verify(id)
+    // 跨会话检索不能像单次明确打开那样连续同步解析多个超大 JSONL。跳过它并在搜索结果中计数。
+    if(search&&lstatSync(source.path).size>8*1024*1024)throw new UserError('请检查搜索范围和关键词')
+    const manager=this.snapshot(source)
     const out:Message[]=[]
     let meter=new ProcessMeter(0)
     // 投影与 SDK 活动上下文一致，保留 context_edit 的隐藏语义。按原始条目顺序归属独立用量，
     // 避免投影把最新压缩摘要移动到开头后，费用错误归入最早一轮。被裁掉的分支不参与统计。
     const {visible,notices}=modelOutcomes(manager)
+    // 检索只需要行序号，不为工具结果建立额外索引。历史回执挂在原调用行，不增加投影行数。
+    const tracker=search?undefined:historyTracker()
     for (const entry of manager.getBranch()) {
       const projected=visible.get(entry.id)
       if (!projected) continue
+      if(entry.type==='custom')tracker?.restore(entry.customType,entry.data)
       if ((entry.type==='usage'||entry.type==='compaction'||entry.type==='branch_summary') && entry.usage) {
         meter.observe({role:entry.type,usage:entry.usage})
       }
       for (const m of projected) {
+        if(m.role==='user'||m.role==='assistant')tracker?.reset()
+        if(m.role==='toolResult')tracker?.result(entry.id,m.toolCallId,m.toolName,m.isError)
         if (m.role==='user') {
           meter.finish(out)
           const body=text(m.content)
@@ -288,7 +297,11 @@ export class SessionIndex {
         }
         for (const p of m.content) {
           if (p?.type==='text' && typeof p.text==='string') body+=p.text
-          else if (p?.type==='toolCall') {flush();out.push({role:'tool',text:p.name})}
+          else if (p?.type==='toolCall') {
+            flush()
+            const tool:Message={role:'tool',text:p.name}
+            out.push(tool);tracker?.call(p.id,tool)
+          }
           else if (p?.type==='thinking' && p.thinking) flush()
         }
         flush()

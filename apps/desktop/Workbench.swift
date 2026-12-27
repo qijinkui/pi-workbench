@@ -57,7 +57,10 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
             DispatchQueue.main.asyncAfter(deadline: .now() + 28) { [weak self] in self?.finishSmoke(false) }
         }
         // 普通启动不传 --demo，直接发现本机 Pi。自动发现与项目工具授权由后端互斥校验。
-        if fixture {
+        if !smoke && CommandLine.arguments.contains("--choose-folder") {
+            // 新实例先显示系统选择器；取消就关闭这个空实例，不能悄悄回退为发现全部历史。
+            choose()
+        } else if fixture {
             let env = ProcessInfo.processInfo.environment
             guard let home = env["HOME"], URL(fileURLWithPath: home).lastPathComponent.hasPrefix("pw-install-"),
                   env["PI_CODING_AGENT_DIR"] == home + "/agent", env["PI_CODING_AGENT_SESSION_DIR"] == nil,
@@ -94,17 +97,38 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         if !smoke { NSApp.mainMenu = bar }
     }
 
-    /// 每次打开重新选择信任范围，不从上一次项目继承工具、指令或历史权限。取消面板不影响旧进程。
+    /// 现有实例可能持有正在等待审批的任务和未发送草稿。新开项目时不切断其管道，启动本包的独立进程；
+    /// 传递的唯一参数只是请求系统选择器，绝不传递目录、票据或旧授权。实际目录只来自新实例的 NSOpenPanel。
+    private var opening = false
     @objc private func choose() {
-        guard !smoke, pending == nil, !terminating, window.attachedSheet == nil else { return }
+        guard !smoke, !opening, pending == nil, !terminating, window.attachedSheet == nil else { return }
+        if child != nil {
+            opening = true
+            let config = NSWorkspace.OpenConfiguration()
+            config.createsNewApplicationInstance = true
+            config.arguments = ["--choose-folder"]
+            NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) { [weak self] app, error in
+                DispatchQueue.main.async {
+                    guard let self, !self.terminating else { return }
+                    self.opening = false
+                    if error != nil || app == nil {
+                        let alert = NSAlert()
+                        alert.messageText = self.text("未能打开新窗口，原任务不受影响。", "Cannot open another window. Existing tasks are unaffected.")
+                        alert.beginSheetModal(for: self.window)
+                    }
+                }
+            }
+            return
+        }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.allowsMultipleSelection = true
         panel.prompt = text("打开", "Open")
-        panel.message = text("只选择可信目录。模型、授权与会话沿用本机 Pi 配置。", "Choose trusted folders only. Models, credentials and chats use local Pi settings.")
+        panel.message = text("只选择可信目录。新窗口独立运行，不要在多个窗口同时修改同一项目。", "Choose trusted folders only. Each window runs independently. Do not edit one project in multiple windows.")
         let flags = [("--history", text("显示 Pi 历史（续聊会派生副本）", "Show Pi history (replies create copies)")),
                      ("--tools", text("启用逐次审批的编码工具（非沙箱）", "Coding tools (approve each action, not sandboxed)")),
                      ("--resources", text("加载技能及项目指令，内容可发给模型", "Load skills and project instructions (may be sent to the model)")),
                      ("--worktrees", text("包含这些仓库的全部已检出工作树", "Include all checked-out worktrees of these repositories")),
+                     ("--untracked", text("允许在变更面板逐个预览未跟踪文本文件", "Allow individual untracked text previews in Changes")),
                      ("--terminal", text("启用本地终端（逐次审批，非交互 Bash）", "Local terminal (approve each command, non-interactive Bash)"))]
         let boxes = flags.map { NSButton(checkboxWithTitle: $0.1, target: nil, action: nil) }
         boxes.first?.state = .on
@@ -112,7 +136,10 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         stack.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
         stack.frame.size = stack.fittingSize; panel.accessoryView = stack; panel.isAccessoryViewDisclosed = true
         panel.beginSheetModal(for: window) { [weak self] response in
-            guard response == .OK, !panel.urls.isEmpty else { return }
+            guard response == .OK, !panel.urls.isEmpty else {
+                if self?.child == nil && CommandLine.arguments.contains("--choose-folder") { self?.window.close() }
+                return
+            }
             let options = zip(flags, boxes).compactMap { $1.state == .on ? $0.0 : nil }
             self?.replace(panel.urls.flatMap { ["--workspace", $0.path] } + options)
         }
@@ -121,7 +148,7 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
     @objc private func demo() { replace(["--demo"]) }
     @objc private func refresh() { view?.reload() }
 
-    /// 切换工作区必须等旧进程退出。避免两份写入者在清理期间同时对同一项目运行。
+    /// 仅在本窗口改用自动发现或演示模式时替换服务，等待旧进程退出。⌘O 走独立实例，不经过这条替换路径。
     private func replace(_ arguments: [String]) {
         guard !terminating, pending == nil else { return }
         guard child != nil else { start(arguments); return }
@@ -429,9 +456,26 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
           case 32:if(input.value==='/main-草稿'&&q('.queue .recall')?.textContent==='Recall to input')click('.queue .recall');break;
           case 33:if(!q('.queue')&&!input.readOnly&&input.value==='guide\\n\\nlater\\n\\n/main-草稿'){
             if(q('.approval pre')!==window.original[2])return 'unsafe';type(input,'/main-草稿')}break;
-          case 34:if(input.value==='/main-草稿')click('.approval .secondary');break;
-          case 35:if(!q('.approval')&&q('main .send')&&q('main .tools')?.textContent.includes('Demo denied')&&
-            q('.side-compose textarea')?.value==='side-draft'&&input.value==='/main-草稿'&&q('.stale'))return 'ok';break;
+          // 在同一审批屏障下再生成两个独立排队项。只取回第二条后，第一条仍须留队，原审批不得被重建。
+          case 34:if(input.value==='/main-草稿')type(input,'earlier');break;
+          case 35:if(input.value==='earlier')click('.follow-action');break;
+          case 36:if(input.value===''&&q('.queue bdi')?.textContent==='earlier')type(input,'last');break;
+          case 37:if(input.value==='last')click('.follow-action');break;
+          case 38:if(input.value===''&&q('.queue p:last-child bdi')?.textContent==='last')click('.queue p:last-child .recall-one');break;
+          case 39:if(!input.readOnly&&input.value==='last'&&document.querySelectorAll('.queue p').length===1){
+            if(q('.queue bdi').textContent!=='earlier'||q('.approval pre')!==window.original[2])return 'unsafe';click('.recall')}break;
+          case 40:if(!q('.queue')&&!input.readOnly&&input.value==='earlier\\n\\nlast')type(input,'/main-草稿');break;
+          case 41:if(input.value==='/main-草稿')click('.approval .secondary');break;
+          case 42:if(!q('.approval')&&q('main .send')&&q('main .tools')?.textContent.includes('Demo denied')&&
+            q('.side-compose textarea')?.value==='side-draft'&&input.value==='/main-草稿'&&q('.stale'))click('.sidebar .action:nth-of-type(2)');break;
+          // 只搜索演示问答，定位后引用正文，不写系统剪贴板，不提交新的模型请求。
+          case 43:{const field=q('.chat-finder input');if(!field)break;
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'方向键');
+            window.pwStep++;field.dispatchEvent(new Event('input',{bubbles:true}));break}
+          case 44:click('.scope button:nth-child(2)');break;
+          case 45:if(q('.snippet')?.textContent.includes('方向键'))click('#chat-option-0');break;
+          case 46:if(q('.located .answer'))click('.located .message-actions button:last-child');break;
+          case 47:if(input.value.startsWith('> ')&&input.value.includes('方向键')&&q('main .send')&&q('.side-compose textarea')?.value==='side-draft')return 'ok';break;
         }
         return 'waiting'})()
         """

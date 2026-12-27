@@ -169,6 +169,8 @@ try {
   console.log('desktop-language-mounted-approval-ok')
   // 只有同一次离线 WebKit 自测完成背景展开、双快捷键、撤回与轮次保护后才会收到成功标记。
   console.log('desktop-running-side-recall-ok')
+  // 同一离线流程在审批期间完成按槽位撤回，最后切换会话、按正文定位并引用；不使用剪贴板或真实账户。
+  console.log('desktop-selective-recall-search-quote-ok')
   await mkdir(agent);await mkdir(project)
   upstream.listen(0,'127.0.0.1');await once(upstream,'listening')
   await writeFile(join(agent,'models.json'),JSON.stringify({providers:{fixture:{apiKey:'fixture',api:'openai-completions',

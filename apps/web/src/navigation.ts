@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import {flushSync} from 'react-dom'
-import type { Level, Prompt, Receipt, Snapshot, Thread } from '../../../packages/protocol'
-import { api, useSessionValue } from './state'
+import type { Anchor, Level, Prompt, Receipt, Snapshot, Thread } from '../../../packages/protocol'
+import { api, InstanceChanged, useSessionValue } from './state'
+import {recallPlan,type QueueSlot} from './running'
 import {failure,pair,UiError,type Feedback} from './feedback'
 
-export type Location = { id?:string; project:string; draft?:string }
+export type Location = { id?:string; project:string; draft?:string; anchor?:Anchor }
 export interface Draft {
   target:Location; text:string; requestId:string; attempted?:boolean; attempt?:string; side?:boolean; revision?:string; choice:Selection
   /** 撤回单独绑定操作键，不能与原草稿的发送回执混用；生效前不允许把待核对内容发给模型。 */
@@ -37,13 +38,15 @@ export function selection(data:Snapshot,choice?:Selection):Selection {
  */
 export function useNavigation(initial:Snapshot,openSide:(project:string,id:string)=>void) {
   const [nav,navigate]=useSessionValue('navigation',{index:0,history:[{project:initial.projects[0].id,draft:crypto.randomUUID()}] as Location[]})
-  const [drafts,save,persisted]=useSessionValue<Record<string,Draft>>('drafts',{})
+  const [drafts,save,persisted,storageFailed]=useSessionValue<Record<string,Draft>>('drafts',{})
   const [choices,setChoices]=useSessionValue<Record<string,{model:string;level:Level}>>('choices',{})
   const [pending,setPending]=useState(false)
   const [problem,warn]=useState<Feedback>('')
   const version=useRef(0)
   const writing=useRef(false)
   const target=nav.history[nav.index]
+  // 命中位置只是一次打开意图。与导航栈、草稿和存储分离，返回时优先恢复离开时的实际页码。
+  const [anchor,locate]=useState<Anchor>()
   const key=target.id ?? `new:${target.draft}`
   const draft=drafts[key]
   /** 第一次编辑同时绑定来源版本和实际显示的模型。后续输入绝不隐式接受外部文件的新版本。 */
@@ -60,10 +63,11 @@ export function useNavigation(initial:Snapshot,openSide:(project:string,id:strin
   }
   function jump(index:number) {
     version.current++;warn('')
-    navigate({...nav,index})
+    locate(undefined);navigate({...nav,index})
   }
-  function open({id,project,draft}:Location) {
+  function open({id,project,draft,anchor}:Location) {
     version.current++;warn('')
+    locate(anchor)
     const next={id,project,draft:id?undefined:draft??crypto.randomUUID()}
     navigate({index:nav.index+1,history:[...nav.history.slice(0,nav.index+1),next]})
   }
@@ -140,13 +144,13 @@ export function useNavigation(initial:Snapshot,openSide:(project:string,id:strin
   },[key,draft?.recall?.key])
 
   /**
-   * 先把已看到的队列和原草稿放入同一个可恢复值，再提交不含正文的比较并清空请求。
+   * 先把所选单条或整批和原草稿放入同一个可恢复值，再提交不含正文的比较并移除请求。
    * 存储不可用时拒绝撤回。跨窗口冲突保留原草稿，回执不明时保留两份文本，不重试写请求。
    */
-  async function recall(thread:Thread,choice:Selection,refresh:()=>void) {
+  async function recall(thread:Thread,choice:Selection,refresh:()=>void,slot?:QueueSlot) {
     if(writing.current||draft?.attempted||draft?.recall||target.id!==thread.id||!thread.runId||!thread.queueRevision||thread.phase!=='running')return
-    const text=[thread.steering,...thread.followUps??[]].filter(Boolean).join('\n\n')
-    if(!text)return
+    const {text,fits}=recallPlan(thread,draft?.text??'',slot)
+    if(!fits){warn(pair('撤回后将超过 60,000 字符，请逐条撤回或先缩短草稿。','Recall would exceed 60,000 characters. Recall individually or shorten your draft.'));return}
     const token=crypto.randomUUID(),generation=version.current
     const base=draft??{target,text:'',choice,requestId:crypto.randomUUID(),run:thread.runId}
     writing.current=true;setPending(true);warn('')
@@ -155,11 +159,12 @@ export function useNavigation(initial:Snapshot,openSide:(project:string,id:strin
       if(!persisted.current){
         settleRecall(token,false);warn(pair('无法保存撤回备份，队列未改变。请检查标签页存储空间。','Cannot save recovery copy. Queue unchanged. Check tab storage.'));return
       }
-      await api(`recall/${encodeURIComponent(thread.id)}/${thread.runId}`,{requestId:token,revision:thread.queueRevision})
+      await api(`recall/${encodeURIComponent(thread.id)}/${thread.runId}`,{requestId:token,revision:thread.queueRevision,slot})
       settleRecall(token,true)
     }catch(error){
-      // 仅明确的客户端拒绝能证明服务端没有清队列。网络或服务异常的反馈跟随备份，
-      // 恢复成功时一并消失，避免新草稿上仍挂着过期的断线警告。
+      // 新实例既没有旧队列，也不能证明原服务是否清队。保留刚落盘的两份正文，交给常驻恢复区；
+      // 不向新实例查询旧回执。只有原服务的明确拒绝才丢弃撤回副本，其他失败只查证、不重放。
+      if(error instanceof InstanceChanged)return
       if(error instanceof UiError&&error.status&&error.status>=400&&error.status<500){
         settleRecall(token,false)
         if(version.current===generation)warn(failure(error,'请核对当前队列。','Check the current queue.'))
@@ -238,7 +243,8 @@ export function useNavigation(initial:Snapshot,openSide:(project:string,id:strin
     }
     return {entry,changed,choice,writing:sidePending.includes(k),update,submit}
   }
-  return {target,key,nav,jump,open,draft,drafts,choices,pending,problem,warn,edit,send,reconcile,companion,recall,checkRecall,
+  return {target,anchor,key,nav,jump,open,draft,drafts,choices,pending,problem,warn,edit,send,reconcile,companion,recall,checkRecall,
+    storageFailed,retrySave:()=>save(old=>({...old})),busySaving:pending||sidePending.length>0||verifying.size>0,
     checkingRecall:!!checking&&checking===draft?.recall?.key,
     recallNotice:notice&&notice.token===draft?.recall?.key?notice.msg:'',
     abandonRecall:()=>{if(!writing.current&&draft?.recall&&!verifying.has(draft.recall.key))settleRecall(draft.recall.key,false)},

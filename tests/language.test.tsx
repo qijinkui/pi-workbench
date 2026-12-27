@@ -11,11 +11,23 @@ import {detect,Interface,messages} from '../apps/web/src/locale'
 import {failure,heading,line,responseError,syncWarning} from '../apps/web/src/feedback'
 import {Approval} from '../apps/web/src/Approval'
 import {Terminal} from '../apps/web/src/Terminal'
-import {notificationStatus} from '../apps/web/src/Options'
+import {notificationStatus,Options} from '../apps/web/src/Options'
+import manifest from '../package.json' with {type:'json'}
 import {summary} from '../apps/web/src/Usage'
 
 const zh=messages(defaults,['en']),en=messages({...defaults,language:'en'},['zh-CN'])
 const input:Prompt={project:'atlas',model:'GPT-5.4',level:'medium',access:'chat',text:'设置'}
+
+/** 桌面包以根清单定版，设置页切换语言、演示或正常模式时必须展示相同版本。 */
+it('设置中显示本次构建版本，不能沿用上一版标签',()=>{
+  for(const ui of [zh.ui,en.ui])for(const demo of [false,true]){
+    const config={ui,disabledModels:[],disabledSkills:[],depths:{},servers:[],snippets:[]}
+    const html=renderToStaticMarkup(<Interface.Provider value={ui}>
+      <Options section="general" config={config} change={()=>{}} reset={()=>{}} demo={demo}/>
+    </Interface.Provider>)
+    expect(html.includes(`Pi Workbench ${manifest.version} ·`)).toBe(true)
+  }
+})
 
 /** 解析按浏览器顺序，显式选项优先；脚本子标签不能误用地区前缀判断。 */
 it('自动模式选择首个支持的语种，固定语种不随系统改变',()=>{

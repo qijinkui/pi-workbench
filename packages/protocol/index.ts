@@ -1,5 +1,9 @@
+import manifest from '../../package.json' with {type:'json'}
 import type { Problem } from './feedback'
 export type { Problem }
+
+/** 与桌面打包脚本共用根清单。界面和 MCP 只引用版本号，不从用户工作区或当前进程目录解析版本。 */
+export const workbenchVersion=manifest.version
 
 /** 浏览器与服务端的传输契约。Pi 历史路径、SDK 对象和凭据留在服务端，工作台管理数据只按需读取。 */
 export const levels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
@@ -26,7 +30,14 @@ export interface Metrics {
 }
 /** 仅服务端生成的提示带标记。保留旧版 text，参数取自原本可见的值，不从正文反解析用户输入。 */
 export type Display = {kind:'problem'} | {kind:'exit';code:number} | {kind:'steer'|'followUp';start:number} | {kind:'denied'|'incomplete';value:string} | {kind:'demo';en:string}
-export interface Message { role: 'user' | 'assistant' | 'tool' | 'notice' | 'output' | 'status'; text: string; metrics?:Metrics; display?:Display }
+/** 工作台实测结果仅保留数值及枚举。退出码来自 SDK 结构化结果；计数是输出摘要，不等同于验收结论。 */
+export interface Execution {
+  state:'waiting'|'running'|'denied'|'stopped'|'failed'|'ok'|'unknown'; elapsed?:number; exit?:number
+  tests?:{pass:number;fail:number}
+  /** 仅代表磁盘记录，不是当前实例实测结果；永远不是再次执行或审批的依据。 */
+  history?:boolean
+}
+export interface Message { role: 'user' | 'assistant' | 'tool' | 'notice' | 'output' | 'status'; text: string; metrics?:Metrics; display?:Display; execution?:Execution }
 /** 只允许明确列出的变量名引用，不把当前进程环境、OAuth 令牌或供应商密钥返回到设置页。 */
 export interface ServerSpec {
   name:string; enabled:boolean; transport:'stdio'|'http'; target:string; args:string[]
@@ -71,6 +82,10 @@ export interface Management {
 /** 有界的可见问答快照。只按需读取，不在侧栏、队列回执或高频状态快照中重复传输。 */
 export interface Background { items:{role:'user'|'assistant';text:string}[]; omitted:boolean }
 export interface Page { offset: number; messages: Message[] }
+/** 位置使用可见投影的绝对行号。磁盘历史必须同时核对 revision，不能拿旧行号定位新分支。 */
+export interface Anchor { index:number; revision?:string }
+export interface SearchHit extends Anchor { id:string; role:'user'|'assistant'; excerpt:string }
+export interface SearchPage { hits:SearchHit[]; skipped:number }
 export interface Thread extends Summary, Page {
   approval?: Approval; queued?: string; access?: Access; canSteer?:boolean; steering?:string; followUps?:string[]
   /** 队列每次变动换代，防止看似相同的文字被跨窗口误撤回。 */
@@ -81,13 +96,17 @@ export interface Receipt { id: string | null }
 export interface Snapshot {
   instance: string; demo: boolean; coding: boolean; projects: Project[]; models: Model[]
   threads: Summary[]; selected?: Thread; sync?: SyncInfo; defaultModel?: string; ui?:InterfaceOptions; alerts?:AlertEvent[]
+  /** 仅用于使已打开的 Git 面板失效；不传路径、命令或正文。 */
+  changeSeq?:Record<string,number>
+  /** 只读启动授权状态；是否可预览仍由服务端针对项目与每个文件重新裁定。 */
+  untracked?:boolean
 }
 export interface Prompt {
   project: string; thread?: string; text: string; model: string; level: Level; access: Access
   /** side 只以 thread 为来源，本地绑定 after、外部绑定 revision，绝不向父会话追加。 */
   requestId?: string; attempt?:string; after?: string; revision?: string; delivery?:'steer'|'followUp'|'side'
 }
-export interface Review { diff: string; status: string; branch: string | null }
+export interface Review { diff: string; status: string; branch: string | null; base?:string; untracked?:string[] }
 
 /** 停止指令发出后仍需等待底层释放，不能立即开放下一次提交。 */
 export function busy(phase?: Phase) { return phase === 'running' || phase === 'stopping' }

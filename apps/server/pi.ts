@@ -15,8 +15,9 @@ import { enabledModels, PreferenceStore } from './preferences'
 import { mcpTools } from './mcp'
 import { opaque, SessionIndex, sideMarker } from './sessions'
 import { branch, review, worktrees } from './git'
-import { preview, trackedFiles } from './files'
+import { preview, trackedFiles, untrackedFiles } from './files'
 import { guardedTools } from './tools'
+import {executionJournal} from './execution-history'
 import { localCommand } from './terminal'
 import { UserError, type Driver, type Turn } from './workbench'
 
@@ -109,7 +110,8 @@ async function prompt(session:AgentSession,turn:Turn,text:string,authorize:()=>v
     if(e.type==='message_update'&&e.assistantMessageEvent.type==='text_delta'){
       streamed=true;append('assistant',e.assistantMessageEvent.delta)
     }
-    if(e.type==='tool_execution_start'){
+    // 四个本地工具由审批包装器生成一条贯穿执行的状态行；MCP 和其他 SDK 事件仍然只显示原摘要。
+    if(e.type==='tool_execution_start'&&(!turn.track||!['wb_read','wb_edit','wb_write','wb_bash'].includes(e.toolName))){
       const target=e.args?.path??e.args?.command
       append('tool',`${e.toolName.replace(/^wb_/,'')}${typeof target==='string'?` · ${target.slice(0,180)}`:''}`)
     }
@@ -158,10 +160,12 @@ async function prompt(session:AgentSession,turn:Turn,text:string,authorize:()=>v
  * 工具、终端及项目资源。模型与外部历史动态刷新，运行任务始终持有独立的 SDK 生命周期。
  */
 export async function piDriver(paths: string[], coding: boolean, historyEnabled: boolean,
-  options: {resources?: boolean; worktrees?: boolean; terminal?:boolean; discover?:boolean; piWebPort?:number} = {}): Promise<Driver> {
+  options: {resources?: boolean; worktrees?: boolean; terminal?:boolean; untracked?:boolean; discover?:boolean; piWebPort?:number} = {}): Promise<Driver> {
+  // realpathSync('') 会退回服务启动目录；即使只混入一个空参数，也须在枚举工作树或读取任何目录之前整体拒绝。
+  if(paths.some(path=>!path.trim()))throw new UserError('请先显式打开可信项目',403)
   const supplied = options.worktrees ? (await Promise.all(paths.map(worktrees))).flat() : paths
   const roots = [...new Set(supplied.map(p => realpathSync(p)))]
-  if (options.discover ? roots.length || coding || options.terminal || options.resources || options.worktrees || !historyEnabled : !roots.length) {
+  if (options.discover ? roots.length || coding || options.terminal || options.untracked || options.resources || options.worktrees || !historyEnabled : !roots.length) {
     throw new UserError('自动发现与项目授权不能混用')
   }
   const resources = new Map<string, Resources>()
@@ -264,9 +268,14 @@ export async function piDriver(paths: string[], coding: boolean, historyEnabled:
     command: options.terminal ? turn=>localCommand(trusted(turn.input.project),turn) : undefined,
     files: async project => trackedFiles(trusted(project)),
     preview: async (project,path) => preview(trusted(project),path),
-    review: async project => review(trusted(project)),
+    untracked:options.untracked?(project,path)=>preview(trusted(project),path,true):undefined,
+    review: async project => {
+      const root=trusted(project),result=await review(root)
+      if(options.untracked)result.untracked=await untrackedFiles(root)
+      return result
+    },
     verify: (id,version)=>{index.verify(id,version)},
-    load: id=>index.load(id),
+    load: (id,search)=>index.load(id,search),
     async run(turn) {
       const {id,input,signal} = turn
       const cwd = byProject.get(input.project)
@@ -311,8 +320,9 @@ export async function piDriver(paths: string[], coding: boolean, historyEnabled:
         const previous=manager.getBranch().findLast(e=>e.type==='model_change')
         const continuing=manager.getEntries().length>0
         // 工作台偏好只能缩减启动参数与本轮授权给出的工具集合。等待审批期间撤销时，执行前再检查一次。
+        const journal=executionJournal(manager)
         const customTools = !turn.side && coding && input.access==='coding' ? [...guardedTools(trusted(input.project),turn,
-          name=>!store.read().config.disabledTools?.includes(name)),...mcpTools(cwd,turn,store)]
+          name=>!store.read().config.disabledTools?.includes(name),journal.capture),...mcpTools(cwd,turn,store)]
           .filter(t=>!config.disabledTools?.includes(t.name.slice(3))) : []
         const tools = customTools.map(tool=>tool.name)
         // Pi 只识别名为 read/bash 的原生读取器，不能为显示技能而打开未审批的工具。
@@ -341,7 +351,10 @@ export async function piDriver(paths: string[], coding: boolean, historyEnabled:
           if (actual.length !== tools.length || actual.some(n=>!tools.includes(n))) throw new UserError('工具列表与本轮授权不匹配')
           if (session.model?.id !== model.id || session.model.provider !== model.provider) throw new UserError('会话模型与所选模型不符，已取消发送')
           await prompt(session,turn,resolved.text,()=>authorized(selected))
-        } finally { session.dispose() }
+        } finally {
+          // prompt 已收束才追加元数据，不能改变当轮工具返回、错误归类或下一轮上下文。落盘失败不得诱导重复执行。
+          try{journal.flush()}catch{turn.historyFailed?.()}finally{session.dispose()}
+        }
       } finally {
         try{await modelRuntime.dispose()}finally{await network?.destroy()}
       }

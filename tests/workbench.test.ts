@@ -16,6 +16,17 @@ function fixture() {
 }
 
 describe('单进程会话协调器', () => {
+  it('已取消轮次只保留一次回执落盘警告，迟到正文和后续回调均无效',async()=>{
+    const {started,barrier,bench}=fixture()
+    const id=bench.start({...prompt,text:'cancelled history'})
+    await Promise.resolve()
+    bench.stop(id,bench.snapshot(id).selected!.runId!)
+    started[0].append('assistant','late');started[0].historyFailed!();started[0].historyFailed!()
+    barrier.resolve();await bench.close();started[0].historyFailed!()
+    const t=bench.snapshot(id).selected!
+    expect(t.phase).toBe('stopped');expect(t.messages).toHaveLength(2)
+    expect(t.messages[1]).toMatchObject({role:'notice',display:{kind:'problem'},text:expect.stringContaining('不要重复执行')})
+  })
   it('同一线程互斥，不同线程同时执行，迟到的增量不会跨会话', async () => {
     const { started, barrier, bench } = fixture()
     const a = bench.start(prompt)

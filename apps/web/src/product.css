@@ -1,0 +1,102 @@
+/* 首页只有一个项目选择器；输入正下方放当前可执行操作，最近记录只显示当前项目。短屏用自然滚动，不能把标题滚到负坐标。 */
+.welcome { justify-content:flex-start; padding-block:clamp(18px,5vh,64px) clamp(24px,11vh,128px) }
+.welcome .heading { margin-block-start:auto; padding:0 0 26px }
+.home-actions { margin-block-end:auto; padding:15px 3px 0; color:var(--sub); font-size:13px }
+.home-actions .quick-tools { gap:8px; justify-content:center }
+.home-actions kbd { opacity:1; font-size:11px }
+.home-actions .recent { margin-top:32px; padding-top:16px; border-top:1px solid var(--line) }
+.recent>small { margin-inline-start:8px }
+.recent button { padding:0 9px; height:35px; gap:10px }
+.recent button:first-of-type { margin-top:6px }
+.recent button svg:last-child { opacity:.55 }
+.thread .waiting,.thread .red { flex:none }
+.project-pages { display:flex; gap:3px; margin-inline-start:28px; flex-wrap:wrap }
+.project-pages .chip { font-size:12px; color:var(--sub) }
+.project-pages:empty { display:none }
+.filter-clear { margin:3px 8px 7px }
+.chat-finder .scope,.project-guide small,.command-preview,.message-actions,.code-block>div { display:flex; align-items:center; gap:6px }
+.chat-finder .scope { margin-top:14px }
+.scope button,.scope select { padding:5px 7px; font:inherit; font-size:12px; border-radius:7px }
+.scope select { color:var(--text); background:var(--soft); min-width:0; max-width:44%; border:1px solid var(--stroke) }
+.scope button[aria-pressed=true],.chat-finder [aria-selected=true],.model-list [data-highlighted=true] { background:var(--active) }
+.chat-finder .results button { width:100%; display:grid; grid-template-columns:16px minmax(0,1fr) auto; text-align:start; font-size:13px; padding:9px 10px }
+.chat-finder .results small { max-width:110px; margin-inline-start:0 }
+.chat-finder .snippet { grid-column:2/-1; color:var(--sub); white-space:normal; overflow-wrap:anywhere; font-size:12px }
+.chat-finder>small { display:block; padding:6px 10px }
+.project-guide { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; font-size:13px }
+.project-guide p { margin:0 }
+.project-guide input:not([type=checkbox]) { margin-top:6px }
+.project-guide input[type=checkbox] { width:auto; margin-inline:0 8px }
+.project-guide input:focus-visible { outline:2px solid #438fe1 }
+.command-preview { color:var(--text); background:var(--soft); padding:10px; border-radius:10px; overflow-wrap:anywhere; justify-content:space-between }
+.command-preview code { white-space:pre-wrap }
+/* 原文和动作分层。键盘与触摸不依赖 hover；最近一条回答的操作保持可见。 */
+.turn-row { min-width:0; position:relative }
+.turn-row.located { outline:2px solid color-mix(in srgb,#e3a228 70%,transparent); outline-offset:5px; border-radius:10px }
+.row-user { display:flex; flex-direction:column; align-items:flex-end }
+.message-actions { gap:1px; margin-top:4px; margin-bottom:-12px; color:var(--sub) }
+.message-actions .icon { width:26px; height:26px }
+.row-notice .message-actions { margin:0 10px }
+@media(hover:hover) and (pointer:fine) {
+  .turn-row:not(:last-child,:hover,:focus-within,.row-notice) .message-actions { opacity:0 }
+}
+.code-block { border:1px solid var(--line); border-radius:12px; background:var(--soft); overflow:hidden }
+.code-block>div { padding:4px 8px 4px 14px; justify-content:space-between; border-bottom:1px solid var(--line) }
+.answer .code-block pre { padding:12px 14px; border-radius:0; white-space:pre; tab-size:2 }
+/* 遮罩只处理点击，键盘与焦点由对应区域的 inert 同步隔离。加载异常和过期定位不参与长消息滚动。 */
+.panel-scrim,.panel-scrim:hover:not(:disabled) { position:fixed; inset:0; z-index:1; background:#0002; border-radius:0 }
+.panel-load { flex:1; min-height:0; overflow:auto; text-align:center; align-content:center; color:var(--sub); font-size:13px }
+.load-error { display:flex; align-items:center; justify-content:center; gap:10px; flex-wrap:wrap }
+.conversation:has(.reading-warning) { display:flex; flex-direction:column }
+.reading-warning { flex:none; text-align:center; padding:6px; background:var(--soft); overflow:auto; max-height:50% }
+.reading-warning+.scroll { position:relative; min-height:0; flex:1 }
+.page-end button { border:1px solid var(--line); padding:7px 15px; background:var(--soft) }
+/* 执行证据与模型回答分开，状态和退出码在窄栏自动换行。补丁内容保留原始空格和换行。 */
+hr.grip { margin:0; border:0 }
+.execution { background:var(--soft); border-radius:10px; padding:8px 12px; display:flex; align-items:baseline; gap:2px 14px; flex-wrap:wrap }
+.execution+.execution { margin-top:-15px }
+.execution code { flex:1 1 200px; white-space:pre-wrap; overflow-wrap:anywhere }
+.execution small { font-variant-numeric:tabular-nums }
+.approval footer { flex-wrap:wrap }
+.baseline,.untracked { font-size:12px; margin:8px 0; color:var(--sub) }
+.baseline button[aria-pressed=true] { background:var(--active) }
+.baseline .quick-tools { margin:4px 0 0; gap:4px }
+.baseline pre,.untracked pre { max-height:32dvh; overflow:auto; background:var(--soft); padding:10px }
+.patch-actions { display:flex; padding-inline:8px; border-top:1px solid var(--line) }
+.patch summary small { flex:none; font-size:11px }
+.review .activity { overflow-wrap:anywhere }
+.queue .recall-one { padding:1px 6px; margin-inline-start:8px; float:right; background:var(--menu); border:1px solid var(--line); font-size:12px }
+.queue p { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:6px; align-items:start; white-space:normal }
+.queue .recall-one { grid-column:3; grid-row:1; margin:0; min-height:24px }
+.queue bdi { grid-column:2; grid-row:1; white-space:pre-wrap; max-height:72px; overflow:auto; overflow-wrap:anywhere }
+.queue p strong { grid-column:1; grid-row:1 }
+/* 高度不足时压缩辅助信息区，审批区与输入各自可滚动。停止始终在正文以外，避免页面重排挤走操作。 */
+.stage:not(.welcome) .composer-wrap:has(.operating) { display:flex; flex-direction:column; min-height:0; flex:0 1 auto }
+.composer-wrap:has(.operating) .composer-info { overflow:auto; min-height:0 }
+.composer-wrap:has(.operating) :is(.context-row,.composer) { flex:none }
+.stage:has(.operating) .approval { max-height:32dvh }
+@media(max-height:760px) {
+  .stage:has(.operating) .approval { max-height:26dvh; padding:8px 12px; margin-bottom:6px }
+  .stage:has(.operating) .context-row { height:30px }
+  .operating textarea { max-height:12dvh }
+  .operating { padding-top:7px }
+  .composer-info .queue { padding-top:6px }
+  .queue bdi { max-height:40px }
+}
+@media(max-width:480px) {
+  .bar .spacer { display:none }
+  .bar strong { flex:1; max-width:none }
+  .bar button.icon:is(:has(.lucide-files),:has(.lucide-file-diff)) { display:none }
+  .bar .open-project { padding:4px }
+  .banner { flex-wrap:wrap; gap:4px 10px }
+}
+.recovery { flex-wrap:wrap; gap:4px 12px; background:var(--soft); max-height:20dvh; overflow:auto }
+.recovery-items { max-height:34dvh; overflow:auto; margin-bottom:10px }
+.recovery-items textarea { background:var(--soft); padding:8px 12px; height:100px; font-size:13px; border-radius:8px }
+.modal:has(.recovery-items) input[type=checkbox] { width:auto; margin-inline-end:8px }
+.modal:has(.recovery-items) .primary { margin-top:14px }
+/* 保留补丁所在滚动容器的几何尺寸。旧内容与复制按钮在新快照就绪前均不可见、不可操作。 */
+.review-body[aria-busy=true] { visibility:hidden }
+.review .status { max-height:24dvh; overflow:auto; padding:8px 0; margin-bottom:8px }
+@media(max-width:760px) { .bar .open-project span { display:none } .brand { flex:none } .home-actions .recent { margin-top:22px } .home-actions kbd { display:none } }
+@media(max-height:640px) { .welcome { padding-block:16px } .welcome .heading { padding-bottom:15px } .home-actions .recent { margin-top:14px } }

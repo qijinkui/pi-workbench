@@ -33,6 +33,7 @@ function Permissions({data,project,pick}:{data:Snapshot;project:Project;pick?:()
     <p>{data.threads.filter(t=>!t.terminal).length} {text('个会话','chats')} · {data.models.length} {t('models')} · {data.projects.length} {t('projects')}</p>
     <Row title="Pi Web" note={data.sync?.bridge==='connected'?`${data.threads.filter(t=>t.external).length} ${text('个外部活跃','external active')} · ${data.sync.unmatched??0} ${text('未匹配','unmatched')}`:text('未连接，外部运行状态未知','Disconnected · status unknown')}>{text('只读','Read only')}</Row>
     <Row title={t('files')+' / Git'} note={text('首次续聊外部记录时派生，不改写来源。','First reply creates a copy.')}>{project.discovered?locked:t('preview')}</Row>
+    <Row title={text('未跟踪文件预览','Untracked file previews')} note="--untracked">{data.untracked&&!project.discovered?t('preview'):locked}</Row>
     <Row title={text('编码工具与 MCP','Coding tools & MCP')} note="--tools">{data.demo?t('demo'):data.coding&&!project.discovered?t('ask'):locked}</Row>
     <Row title={t('terminal')} note="--terminal">{data.threads.some(t=>t.project===project.id&&t.terminal)?t('ask'):locked}</Row>
     <Row title={text('项目指令','Project instructions')} note="--resources">{project.instructions?t('available'):t('disabled')}</Row>

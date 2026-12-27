@@ -17,6 +17,9 @@ import { Workbench } from '../apps/server/workbench'
 const home=process.env.HOME!
 assert.match(home,/workbench-pi-[\w-]+$/)
 assert.equal(process.env.PI_CODING_AGENT_DIR,join(home,'agent'))
+// 目录变量为空或数组中混入空值时，必须先拒绝整次授权，不能回退启动目录或先展开工作树。
+await assert.rejects(piDriver([''],false,false,{untracked:true}),/显式打开可信项目/)
+await assert.rejects(piDriver([home,'  '],true,false,{worktrees:true}),/显式打开可信项目/)
 const root=join(await realpath(home),'order-lab')
 await mkdir(root)
 const agent=join(home,'agent')
@@ -34,6 +37,8 @@ const test=()=>spawnSync(process.execPath,['--test','order.test.mjs'],{cwd:root,
 assert.notEqual(test().status,0,'基线必须能复现缺陷')
 const steps = [
   {name:'read',params:{path:'price.mjs'}},
+  // 先在同一模型轮次做红测，再修复重测，避免仅依赖最后一段回答推断所有工具成功。
+  {name:'bash',params:{command:'node --test order.test.mjs',timeout:10}},
   {name:'edit',params:{path:'price.mjs',edits:[{oldText:'Math.floor',newText:'Math.round'}]}},
   {name:'edit',params:{path:'order.mjs',edits:[{oldText:'cents(n), 1)',newText:'cents(n), 0)'}]}},
   {name:'bash',params:{command:'node --test order.test.mjs',timeout:10}},
@@ -63,11 +68,15 @@ try {
   const address=upstream.address()
   assert(address && typeof address!=='string')
   await writeFile(join(agent,'models.json'),JSON.stringify({providers:{local:{baseUrl:`http://127.0.0.1:${address.port}/v1`,api:'openai-completions',apiKey:'fixture',models:[{id:'fixture'}]}}}))
-  const driver=await piDriver([root],true,true,{resources:true,terminal:true})
+  const interactive=process.argv.includes('--interactive')
+  const driver=await piDriver([root],true,true,{resources:true,terminal:true,untracked:interactive})
   const project=driver.projects[0]
   assert.equal(project.skills?.[0]?.name,'check-order')
   assert.equal(project.instructions,true)
-  if (process.argv.includes('--interactive')) {
+  if (interactive) {
+    // 与本轮无关的已有差异和未跟踪项，供浏览器核对快照分类、正文前缀与预览权限。
+    await writeFile(join(root,'AGENTS.md'),'Always use integer cents. Fixture marker: local-order-rules.\n++ 说明  \n')
+    await mkdir(join(root,'notes'));await writeFile(join(root,'notes/new.md'),'review-only-text')
     // 供浏览器只在临时目录复测。服务不在普通测试中常驻，信号到达后先释放 Pi 再关模拟端点。
     const app=await server(driver)
     console.log(await app.listen({host:'127.0.0.1',port:0}))
@@ -89,14 +98,20 @@ try {
       const first=await wait(cancelled)
       assert.equal(first.approval?.name,'read',JSON.stringify(first.messages))
       bench.stop(cancelled,first.runId!)
-      assert.equal((await wait(cancelled)).phase,'stopped')
+      const stopped=await wait(cancelled)
+      assert.equal(stopped.phase,'stopped');assert.equal(stopped.messages.at(-1)?.execution?.state,'stopped')
       const denied=bench.start(request)
       const read=await wait(denied)
       bench.decide(denied,read.runId!,read.approval!.id,true)
+      const red=await wait(denied)
+      assert.equal(red.approval?.name,'bash');assert.deepEqual(JSON.parse(red.approval!.params),steps[1].params)
+      bench.decide(denied,red.runId!,red.approval!.id,true)
       const edit=await wait(denied)
       assert.equal(edit.approval?.name,'edit')
       bench.decide(denied,edit.runId!,edit.approval!.id,false)
-      assert((await wait(denied)).messages.some(m=>m.text.includes('未获批准')))
+      const rejected=await wait(denied)
+      assert(rejected.messages.some(m=>m.text.includes('未获批准')))
+      assert.deepEqual(rejected.messages.flatMap(m=>m.execution?[m.execution.state]:[]),['ok','failed','denied'])
       assert.equal(git('status','--porcelain'),'')
       // 用随机哨兵验证真实模型 Bash 和下方手动终端的环境。测试脚本只断言字段缺失，绝不打印值。
       const modelKey=randomUUID(),mcpKey=randomUUID()
@@ -110,6 +125,19 @@ try {
       }
       const result=await wait(id)
       assert.equal(result.phase,'done',JSON.stringify(result.messages))
+      const receipts=result.messages.flatMap(m=>m.execution?[m.execution]:[])
+      assert.deepEqual(receipts.map(e=>e.state),['ok','failed','ok','ok','ok'])
+      assert.equal(receipts[1].exit,1);assert.equal(receipts[4].exit,0)
+      assert(!JSON.stringify(result).includes('order-ok'),'工作台快照不能转发命令原始输出')
+      assert(bench.snapshot().changeSeq![project.id]>0)
+      // 独立驱动没有实时回执和预览缓存。只能从已写入的活动分支取回实测数字，不得重跑命令或回传输出。
+      const cold=await piDriver([root],false,true)
+      const restored=cold.history.map(t=>cold.load(t.id))
+      const complete=restored.find(rows=>rows.some(m=>m.role==='assistant'&&m.text.includes('两个文件已修改')))
+      assert(complete,'缺少已完成会话')
+      assert.deepEqual(complete.flatMap(m=>m.execution?[m.execution]:[]),receipts.map(r=>({...r,history:true})))
+      assert(restored.some(rows=>rows.some(m=>m.execution?.state==='denied')))
+      assert(!JSON.stringify(restored).includes('order-ok'))
       assert(verified && context,'需要在模型请求中看到真实的命令结果与项目指令')
       assert.equal(process.env.PW_MODEL_MARKER,modelKey);assert.equal(process.env.PW_MCP_MARKER,mcpKey)
       assert.deepEqual(git('diff','--name-only').trim().split('\n'),['order.mjs','price.mjs'])

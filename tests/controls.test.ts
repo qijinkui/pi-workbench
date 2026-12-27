@@ -95,8 +95,9 @@ it('损坏、链接或锁冲突不能改写设置；拒绝远程明文 HTTP、�
       expect(()=>store.save(revision,{...config,servers:[{target,transport:'http',enabled:true,name:'test',args:[]}]},[],[])).toThrow('本机')
     }
     expect(()=>store.save(revision,{...config,depths:{unknown:'max'}},[],[])).toThrow('不可用')
-    await writeFile(path+'.lock','fixture');expect(()=>store.save(revision,config,[],[])).toThrow('锁定')
-    await rm(path+'.lock');await writeFile(path,'bad')
+    const lock=`${path}.lock`
+    await writeFile(lock,'fixture');expect(()=>store.save(revision,config,[],[])).toThrow('锁定')
+    await rm(lock);await writeFile(path,'bad')
     expect(()=>store.save(revision,config,[],[])).toThrow('不可读')
     expect(await readFile(path,'utf8')).toBe('bad')
     await symlink(path,join(root,'link'));expect(()=>new PreferenceStore(join(root,'link')).read()).toThrow('不可读')
@@ -105,11 +106,13 @@ it('损坏、链接或锁冲突不能改写设置；拒绝远程明文 HTTP、�
 
 /** 使用真实 HTTP 会话。只要服务发出 session id，取消业务后就应通过独立短时限的 DELETE 回收。 */
 it('HTTP MCP 取消后仍释放会话；拒绝会自动重发工具请求的无状态协议',async()=>{
-  const listed=Promise.withResolvers<void>(),calls:string[]=[],deletes:string[]=[]
+  const listed=Promise.withResolvers<void>(),calls:string[]=[],deletes:string[]=[],versions:string[]=[]
   const app=createServer(async(req,res)=>{
     if(req.method==='DELETE'){deletes.push(String(req.headers['mcp-session-id']));res.writeHead(204);res.end();return}
     let body='';for await(const chunk of req)body+=chunk
     const data=JSON.parse(body);calls.push(data.method)
+    // 只记录回环握手的客户端版本，不能以本地配置替代真实对端收到的身份，也不保存请求正文。
+    if(data.method==='initialize')versions.push(data.params.clientInfo.version)
     if(!data.id){res.writeHead(202);res.end();return}
     if(data.method==='tools/list'){listed.resolve();return}
     const stateless=req.url==='/stateless'
@@ -122,21 +125,23 @@ it('HTTP MCP 取消后仍释放会话；拒绝会自动重发工具请求的无�
   try {
     const addr=app.address();if (!addr||typeof addr==='string') throw Error()
     const base=`http://127.0.0.1:${addr.port}`
-    const spec:ServerSpec={target:base+'/wait',name:'peer',args:[],transport:'http',enabled:true}
+    const spec:ServerSpec={target:`${base}/wait`,name:'peer',args:[],transport:'http',enabled:true}
     const c=new AbortController(),pending=probe(spec,tmpdir(),c.signal)
     await listed.promise;c.abort();await expect(pending).rejects.toThrow('取消')
     expect(deletes).toEqual(['session-local']);calls.length=0
-    await expect(probe({...spec,target:base+'/stateless'},tmpdir(),new AbortController().signal)).rejects.toThrow('无状态')
+    await expect(probe({...spec,target:`${base}/stateless`},tmpdir(),new AbortController().signal)).rejects.toThrow('无状态')
     expect(calls).toEqual(['initialize','server/discover'])
+    const {version}=JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8'))
+    expect(versions).toEqual([version,version])
   } finally {app.closeAllConnections();app.close()}
 })
 
 it('管理接口隔离快照和版本，连接测试必须确认且演示模式不能执行',async()=>{
   const app=await server(demoDriver(),false),origin=await app.listen({host:'127.0.0.1',port:0})
   try {
-    const {instance}=await (await fetch(origin+'/api/state',{headers:{'x-workbench':'1'}})).json()
+    const {instance}=await (await fetch(`${origin}/api/state`,{headers:{'x-workbench':'1'}})).json()
     const headers={origin,'x-workbench':'1','x-workbench-instance':instance,'content-type':'application/json'}
-    const send=(path:string,body?:object)=>fetch(origin+'/api/'+path,{headers,method:body?'POST':'GET',body:JSON.stringify(body)})
+    const send=(path:string,body?:object)=>fetch(`${origin}/api/${path}`,{headers,method:body?'POST':'GET',body:JSON.stringify(body)})
     const path='settings/atlas',state=await (await send(path)).json()
     state.config.snippets=[{name:'local',description:'说明',body:'isolated-body'}]
     state.config.disabledModels=['GPT-5.4']

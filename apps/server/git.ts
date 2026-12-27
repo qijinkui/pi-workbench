@@ -42,15 +42,16 @@ export async function worktrees(cwd: string) {
 /** 比较选定目录下相对 HEAD 的暂存及未暂存变更。未跟踪文件只列名称，不读取内容。 */
 export async function review(cwd: string): Promise<Review> {
   // 首次提交前没有 HEAD：用当前仓库对象格式的空树作基准。hash-object 不带 -w，不写对象。
-  let base = 'HEAD'
-  try { await git(cwd, 'rev-parse', '--verify', 'HEAD') }
+  let base:string
+  // 锁定本次读取的比较对象。切分支或提交后不把新 HEAD 的补丁当作与上一张快照同一基线。
+  try { base=(await git(cwd, 'rev-parse', '--verify', 'HEAD')).trim() }
   catch (error) {
     if (!await branch(cwd)) throw error
     base = (await git(cwd, 'hash-object', '-t', 'tree', devNull)).trim()
   }
   const [diff, status, ref] = await Promise.all([
-    git(cwd, 'diff', '--no-ext-diff', '--no-textconv', '--relative', base, '--', '.'),
-    git(cwd, 'status', '--short', '--', '.'), branch(cwd),
+    git(cwd,'-c','core.quotePath=false','diff','--no-color','--no-ext-diff','--no-textconv','--relative','--src-prefix=a/','--dst-prefix=b/',base,'--','.'),
+    git(cwd,'-c','core.quotePath=false','-c','color.status=false','status','--short','--untracked-files=all','--','.'),branch(cwd),
   ])
-  return { diff, status, branch: ref }
+  return { diff, status, branch: ref, base }
 }
