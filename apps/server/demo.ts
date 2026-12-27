@@ -54,8 +54,13 @@ export function demoDriver(): Driver {
       return [{ role: 'user', text: question }, ...steps, { role: 'assistant', text: answer,metrics }]
     },
     async run({ signal, append, input, approve, onSteer, steered, measure }) {
+      // 与真实驱动一样，首问确认后才能继承背景；撤回与交付共享同一标志，不能同时成功。
       let pending=false
-      onSteer?.(async()=>{pending=true})
+      measure?.({role:'user'})
+      onSteer?.(async()=>{pending=true},()=>{
+        if(!pending)return false
+        pending=false;return true
+      })
       if (input.access==='coding'&&!store.read().config.disabledTools?.includes('read')) {
         const ok = await approve?.('演示 · read',JSON.stringify({path:'README.md'},null,2),signal)
         append('tool',ok ? '演示已允许 · README.md' : '演示已拒绝 · README.md',
@@ -68,7 +73,11 @@ export function demoDriver(): Driver {
       }
       onSteer?.(undefined)
       measure?.({role:'assistant',content:reply})
-      if (pending) {steered?.();append('assistant','已收到引导（离线演示）。');measure?.({role:'assistant',content:'已收到引导'})}
+      if (pending) {
+        // 演示也要完成引导的用户消息事件，否则下一轮冻结背景会缺失已经交付的引导。
+        steered?.();measure?.({role:'user'})
+        append('assistant','已收到引导（离线演示）。');measure?.({role:'assistant',content:'已收到引导'})
+      }
     },
     async review(project) {
       return project === 'atlas' ? {

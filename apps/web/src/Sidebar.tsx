@@ -31,7 +31,7 @@ export function Sidebar({ data, active, open, back, next, collapse, search, pref
   function row(t: Summary) {
     return <div className={`thread row ${t.id===active.id?'active':''}`} key={t.id}>
       <button className="thread-link" onClick={() => open(t)} title={t.title} aria-current={active.id===t.id?'page':undefined}>
-        <span className="ellipsis">{pins.includes(t.id) && <small>{data.projects.find(p=>p.id===t.project)?.name} · </small>}{t.forked && <small>{text('副本','Copy')} · </small>}{t.title}</span>
+        <span className="ellipsis">{pins.includes(t.id) && <small>{data.projects.find(p=>p.id===t.project)?.name} · </small>}{t.side?<small>{text('侧聊','Side chat')} · </small>:t.forked && <small>{text('副本','Copy')} · </small>}{t.title}</span>
         {t.external ? <small className="live" title={text('由 Pi Web 管理，工作台只读跟随','Managed by Pi Web · read only')}>{t.external==='waiting'?text('待输入','Waiting'):t.external==='subagents'?text('子代理','Subagents'):text('Pi 运行中','Pi active')}</small> : t.waiting ? <small className="waiting">{text('待审批','Approval')}</small> : busy(t.phase) ? <LoaderCircle size={13} className="spin"/> : t.phase==='failed' ? <span className="red">!</span> : <time>{elapsed(t.updated,clock)}</time>}
       </button>
       <Popup label={`${text('管理','Manage')} ${t.title}`} className="icon manage" align="end" trigger={<Ellipsis size={15}/>}>

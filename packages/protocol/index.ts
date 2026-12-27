@@ -16,6 +16,8 @@ export interface Summary {
   id: string; project: string; title: string; updated: number; phase: Phase; runId?: string
   waiting?: boolean; model?: string; level?: Level; started?: number; terminal?: boolean; untitled?:boolean
   revision?: string; external?: 'running' | 'waiting' | 'subagents'; forked?: boolean
+  /** 侧聊标记只会收窄权限；不能据此获取父任务、路径或操作权。 */
+  side?:boolean; noSide?:boolean
 }
 /** 只传聚合值，不传思考正文和工具结果。过程金额与含最终回复的合计分开，缺测不冒充零费用。 */
 export interface Metrics {
@@ -66,9 +68,13 @@ export interface Management {
   /** 页面重载只暴露本项目本实例的非敏感请求标识，不在清单或持久化首选项中传递授权链接。 */
   pendingLogins?:{id:string;name:string}[]
 }
+/** 有界的可见问答快照。只按需读取，不在侧栏、队列回执或高频状态快照中重复传输。 */
+export interface Background { items:{role:'user'|'assistant';text:string}[]; omitted:boolean }
 export interface Page { offset: number; messages: Message[] }
 export interface Thread extends Summary, Page {
   approval?: Approval; queued?: string; access?: Access; canSteer?:boolean; steering?:string; followUps?:string[]
+  /** 队列每次变动换代，防止看似相同的文字被跨窗口误撤回。 */
+  queueRevision?:string; canSide?:boolean; hasBackground?:boolean
 }
 /** 未受理返回 null；不回显原始消息，也不能凭回执重新授权。 */
 export interface Receipt { id: string | null }
@@ -78,7 +84,8 @@ export interface Snapshot {
 }
 export interface Prompt {
   project: string; thread?: string; text: string; model: string; level: Level; access: Access
-  requestId?: string; after?: string; revision?: string; delivery?:'steer'|'followUp'
+  /** side 只以 thread 为来源，本地绑定 after、外部绑定 revision，绝不向父会话追加。 */
+  requestId?: string; attempt?:string; after?: string; revision?: string; delivery?:'steer'|'followUp'|'side'
 }
 export interface Review { diff: string; status: string; branch: string | null }
 

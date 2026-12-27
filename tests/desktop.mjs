@@ -33,7 +33,7 @@ const upstream=createServer(async(req,res)=>{
   // 资源冷启动单独计数。保存或开机自动连接、重复请求、漏掉指令或恢复禁用工具都应让验收失败。
   if(req.url==='/settings/mcp'){
     const message=JSON.parse(body);mcpCalls.push(message.method)
-    assert(req.headers.authorization==='Bearer '+nonce)
+    assert(req.headers.authorization===`Bearer ${nonce}`)
     if(!message.id){res.writeHead(202);res.end();return}
     const result=message.method==='initialize'?{protocolVersion:message.params.protocolVersion,serverInfo:{name:'cold',version:'1'},capabilities:{tools:{}}}:{tools:[{name:'echo',inputSchema:{type:'object'}}]}
     res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({jsonrpc:'2.0',id:message.id,result}));return
@@ -41,7 +41,7 @@ const upstream=createServer(async(req,res)=>{
   if(req.url==='/settings/v1/chat/completions'){
     modelCalls++
     const request=JSON.parse(body)
-    assert(req.headers.authorization==='Bearer '+nonce);assert.equal(request.model,'cold')
+    assert(req.headers.authorization===`Bearer ${nonce}`);assert.equal(request.model,'cold')
     assert(body.includes('cold-skill-body')&&body.includes('cold-instruction')&&body.includes('wb_read')&&body.includes('wb_mcp')&&!body.includes('wb_bash'))
     res.writeHead(200,{'content-type':'text/event-stream'})
     for(const [delta,finish_reason] of [[{role:'assistant',content:'cold-result'},null],[{},'stop']]){
@@ -54,7 +54,8 @@ const upstream=createServer(async(req,res)=>{
   const valid=body.includes('reply-to-bundle') && !body.includes('默认模型草稿') && (requests===1?model==='offline':
     model===nonce && body.includes('桌面派生验证') && body.includes('bundle-response') && body.includes('外部追加'))
   res.writeHead(200,{'content-type':'text/event-stream'})
-  for(const text of [valid?(requests===1?'bundle-response':'fork-response'):'unexpected','']) {
+  const reply=requests===1?'bundle-response':'fork-response'
+  for(const text of [valid?reply:'unexpected','']) {
     const event={id:'fixture',model,object:'chat.completion.chunk',created:1,
       choices:[{index:0,delta:{role:'assistant',content:text},finish_reason:text?null:'stop'}]}
     res.write(`data: ${JSON.stringify(event)}\n\n`)
@@ -64,25 +65,25 @@ const upstream=createServer(async(req,res)=>{
 
 /** 首个服务只负责保存；第二个服务使用全新实例、随机票据和相同临时目录，必须能实际解析插件、连接并发出模型请求。 */
 async function verifyResources(step,projectId,get,post) {
-  const path='settings/'+projectId,state=await get(path),base=`http://127.0.0.1:${upstream.address().port}/settings`
+  const path=`settings/${projectId}`,state=await get(path),base=`http://127.0.0.1:${upstream.address().port}/settings`
   assert.equal(modelCalls,0);assert.deepEqual(mcpCalls,[])
   if(step==='write'){
     const pack={name:'sample',version:'1',enabled:true,skills:[{name:'cold-demo',body:'cold-skill-body',description:'demo'}],
-      servers:[{name:'cold',enabled:true,transport:'http',target:base+'/mcp',bearerEnv:'PW_MCP_COLD',project:projectId,args:[]}]}
-    const gateway={name:'test',api:'openai-completions',baseUrl:base+'/v1',keyEnv:'PW_MODEL_COLD',models:[{id:'cold',contextWindow:8192,maxTokens:1024,reasoning:false}]}
+      servers:[{name:'cold',enabled:true,transport:'http',target:`${base}/mcp`,bearerEnv:'PW_MCP_COLD',project:projectId,args:[]}]}
+    const gateway={name:'test',api:'openai-completions',baseUrl:`${base}/v1`,keyEnv:'PW_MODEL_COLD',models:[{id:'cold',contextWindow:8192,maxTokens:1024,reasoning:false}]}
     const added=await post(path,{revision:state.revision,config:{...state.config,packs:[pack],gateways:[gateway],instructions:'cold-instruction',disabledTools:['bash']}})
     const id=added.catalog.find(m=>m.name==='cold').id
-    storedConfig=(await post(path,{revision:added.revision,config:{...added.config,defaultModel:id,depths:{[id]:'off'},disabledModels:['fixture/'+nonce]}})).config
+    storedConfig=(await post(path,{revision:added.revision,config:{...added.config,defaultModel:id,depths:{[id]:'off'},disabledModels:[`fixture/${nonce}`]}})).config
     assert.equal(modelCalls,0);assert.deepEqual(mcpCalls,[]);return
   }
   assert.deepEqual(state.config,storedConfig)
   const snap=await get('state');assert.equal(snap.models.length,1);assert.equal(snap.defaultModel,storedConfig.defaultModel)
   assert.equal(snap.models[0].preferred,'off');assert(!JSON.stringify(snap).includes('cold-instruction'))
-  assert.deepEqual(await post('mcp/'+projectId,{name:'cold',revision:state.revision,confirm:true}),{tools:['echo'],count:1})
+  assert.deepEqual(await post(`mcp/${projectId}`,{name:'cold',revision:state.revision,confirm:true}),{tools:['echo'],count:1})
   assert.deepEqual(mcpCalls,['initialize','notifications/initialized','tools/list'])
   const {id}=await post('prompt',{project:projectId,access:'coding',model:snap.defaultModel,level:'off',text:'/skill:cold-demo test',requestId:randomUUID()})
   for(let n=0;n<80;n++){
-    const {selected}=await get('state?thread='+encodeURIComponent(id))
+    const {selected}=await get(`state?thread=${encodeURIComponent(id)}`)
     if(!selected.runId){assert.equal(selected.phase,'done');assert.equal(selected.messages.at(-1).text,'cold-result');assert.equal(modelCalls,1);return}
     await pause(80)
   }
@@ -99,11 +100,11 @@ async function verify(restarted,step) {
   const deadline=setTimeout(()=>child.kill('SIGKILL'),20000)
   try {
     const marker=once(lines,'line')
-    child.stdin.write(ticket+'\n')
+    child.stdin.write(`${ticket}\n`)
     const [line]=await Promise.race([marker,exited])
     assert.match(String(line),/^PW_READY:[0-9]+$/)
     const origin=`http://127.0.0.1:${line.slice(9)}`
-    assert.equal((await fetch(origin+'/')).status,403)
+    assert.equal((await fetch(`${origin}/`)).status,403)
     const headers={origin,'x-workbench':'1',cookie:`pw_session=${ticket}`}
     const get=async path=>{
       const response=await fetch(`${origin}/api/${path}`,{headers,signal:AbortSignal.timeout(3000)})
@@ -127,7 +128,7 @@ async function verify(restarted,step) {
       id=threads[0].id
     } else {
       assert.equal(threads.length,0)
-      const sent=await fetch(origin+'/api/prompt',{method:'POST',headers:{...headers,'content-type':'application/json'},
+      const sent=await fetch(`${origin}/api/prompt`,{method:'POST',headers:{...headers,'content-type':'application/json'},
         body:JSON.stringify({project:projects[0].id,text:'reply-to-bundle',model:'fixture/offline',access:'chat',level:'off',requestId:randomUUID()})})
       assert.equal(sent.status,202);id=(await sent.json()).id
     }
@@ -151,6 +152,8 @@ try {
   assert(stdout.includes('desktop-webkit-smoke-ok'))
   console.log('desktop-management-dock-side-draft-ok')
   console.log('desktop-language-mounted-approval-ok')
+  // 只有同一次离线 WebKit 自测完成背景展开、双快捷键、撤回与轮次保护后才会收到成功标记。
+  console.log('desktop-running-side-recall-ok')
   await mkdir(agent);await mkdir(project)
   upstream.listen(0,'127.0.0.1');await once(upstream,'listening')
   await writeFile(join(agent,'models.json'),JSON.stringify({providers:{fixture:{apiKey:'fixture',api:'openai-completions',
@@ -174,18 +177,18 @@ try {
         const prev=JSON.parse(before.trimEnd().split('\n').at(-1))
         const entry={type:'message',id:randomUUID().slice(0,8),parentId:prev.id,timestamp:new Date().toISOString(),
           message:{role:'user',content:'外部追加',timestamp:Date.now()}}
-        const extra=JSON.stringify(entry)+'\n'
+        const extra=`${JSON.stringify(entry)}\n`
         expected+=extra;await appendFile(original,extra)
         const config=join(agent,'models.json'),settings=JSON.parse(await readFile(config,'utf8'))
         settings.providers.fixture.models=[{id:nonce}]
-        await writeFile(config+'.next',JSON.stringify(settings));await rename(config+'.next',config)
+        await writeFile(`${config}.next`,JSON.stringify(settings));await rename(`${config}.next`,config)
       } else if (stage==='fixture-remove') {
         assert.equal(requests,2);assert.equal(await readFile(original,'utf8'),expected)
         assert.equal((await readdir(folder)).filter(name=>name.endsWith('.jsonl')).length,2)
-        await rename(original,original+'.moved');moved=true
+        await rename(original,`${original}.moved`);moved=true
       }
     }
-    assert(moved && expected!==before);assert.equal(await readFile(original+'.moved','utf8'),expected)
+    assert(moved && expected!==before);assert.equal(await readFile(`${original}.moved`,'utf8'),expected)
   }
   try {
     const [result]=await Promise.all([live,changes()])

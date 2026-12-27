@@ -12,7 +12,7 @@ export async function api<T>(path: string, body?: unknown, signal?: AbortSignal)
     headers: { 'x-workbench': '1', ...(instance ? { 'x-workbench-instance': instance } : {}),
       ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
     body: JSON.stringify(body) })
-  if (!result.ok) throw responseError((await result.json()).error)
+  if (!result.ok) throw responseError((await result.json()).error,result.status)
   return result.status === 204 ? undefined as T : result.json()
 }
 
@@ -92,11 +92,12 @@ export function useSessionValue<T>(name:string, initial:T) {
   const [value,set]=useState<T>(()=>{
     try {return JSON.parse(sessionStorage.getItem(key)??'null')??initial} catch {return initial}
   })
-  // 发送前的尝试标记与导航位置在浏览器绘制前提交，刷新时可按原 requestId 查询。
+  // 撤回会从服务端清掉正文，调用方可在同步提交后检查本标签是否已写入恢复点；普通输入仍允许只用内存。
+  const persisted=useRef(false)
   useLayoutEffect(()=>{
-    try {sessionStorage.setItem(key,JSON.stringify(value))} catch { /* 禁用存储后仍保留本页内存副本。 */ }
+    try {sessionStorage.setItem(key,JSON.stringify(value));persisted.current=true} catch {persisted.current=false}
   },[key,value])
-  return [value,set] as const
+  return [value,set,persisted] as const
 }
 
 /** 只持久化界面偏好；禁用存储时退回内存，不阻止聊天。 */

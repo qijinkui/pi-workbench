@@ -66,11 +66,15 @@ function App({initial}:{initial:Snapshot}) {
   const project=snapshot.projects.find(p=>p.id===target.project)!
   const current=snapshot.selected?.id===id ? snapshot.selected : undefined
   const selected=selection({...snapshot,selected:current},draft?.choice??choices[key])
-  const stale=!!draft && draft.revision!==current?.revision
+  // 同一线程下一轮可能由其他窗口或 FIFO 启动。不能把为旧轮编写的引导自动变成新轮输入或普通发送。
+  const changedRun=!!current&&!!draft&&draft.run!==current.runId
+  const stale=!!draft && (draft.revision!==current?.revision||changedRun)
+  // 待核对的撤回有两份原文，不能让附件或技能入口绕过只读态并误报插入成功。
+  const draftLocked=pending||!!draft?.recall
   function edit(content:string) {
     // 切换中侧栏技能或文件面板仍可能可见。只有收到目标快照后，才知道该草稿应绑定哪个版本和模型。
     if (id && !current) {warn(pair('请等待会话加载后再插入内容。','Wait for the chat to load before inserting content.'));return}
-    navigation.edit(content,selected,current?.revision)
+    navigation.edit(content,selected,current?.revision,current?.runId)
   }
   // 语言只影响标题的展示副本。用户别名与普通会话原文优先，不回写到磁盘或草稿。
   const threads=snapshot.threads.map(item=>{
@@ -127,8 +131,11 @@ function App({initial}:{initial:Snapshot}) {
   }
   const closeDialog=()=>show(undefined)
   const showSkills=()=>show('skills')
+  let loadLabel=text('正在载入…','Loading…')
+  if(error)loadLabel=text('无法打开会话','Cannot open chat')
+  else if(removed)loadLabel=text('会话已移除或暂时不可读。','Chat removed or unavailable.')
   return <Interface.Provider value={context}><div className={`app ${hidden?'collapsed':''} ${panel?'reviewing':''}`} style={width?{'--side':`${width}px`} as CSSProperties:undefined}>
-    {!hidden && <><button className="scrim" aria-label={text('关闭侧边栏','Close sidebar')} onClick={()=>hide(true)}/>
+    {!hidden && <><button type="button" className="scrim" aria-label={text('关闭侧边栏','Close sidebar')} onClick={()=>hide(true)}/>
       <Sidebar data={{...snapshot,threads}} active={target} open={open}
         back={nav.index?()=>{navigation.jump(nav.index-1);dismiss()}:undefined}
         next={nav.index+1<nav.history.length?()=>{navigation.jump(nav.index+1);dismiss()}:undefined}
@@ -138,75 +145,85 @@ function App({initial}:{initial:Snapshot}) {
         toggle={item=>pin(pins.includes(item)?pins.filter(p=>p!==item):[...pins,item])} rename={(item,value)=>rename({...aliases,[item]:value})}/></>}
     <main>
       <header className="bar">
-        {hidden && <><button className="icon" aria-label={text('展开侧边栏','Expand sidebar')} onClick={()=>hide(false)}><PanelLeft size={17}/></button>
-          <button className="icon" aria-label={t('newChat')} onClick={()=>newChat(project.id)}><SquarePen size={16}/></button></>}
+        {hidden && <><button type="button" className="icon" aria-label={text('展开侧边栏','Expand sidebar')} onClick={()=>hide(false)}><PanelLeft size={17}/></button>
+          <button type="button" className="icon" aria-label={t('newChat')} onClick={()=>newChat(project.id)}><SquarePen size={16}/></button></>}
         <strong className="ellipsis">{title}</strong>{id && <span className="bar-project ellipsis">{project.name}</span>}
         <span className="spacer"/>
-        {picker && <button className="chip open-project" title={text('打开项目 ⌘O','Open project ⌘O')} onClick={()=>picker.postMessage('choose')}><Folder size={15}/>{text('打开项目','Open project')}</button>}
+        {picker && <button type="button" className="chip open-project" title={text('打开项目 ⌘O','Open project ⌘O')} onClick={()=>picker.postMessage('choose')}><Folder size={15}/>{text('打开项目','Open project')}</button>}
         {!connected && <small className="muted">{text('正在重连…','Reconnecting…')}</small>}
-        {snapshot.sync && <button className="icon" data-action="sync" title={text('同步 Pi 会话与模型','Sync Pi chats and models')} aria-label={text('同步 Pi 会话与模型','Sync Pi chats and models')} disabled={syncing} onClick={sync}><RefreshCw size={16} className={syncing?'spin':''}/></button>}
-        {terminal && <button className={`icon ${panel==='terminal'?'active':''}`} aria-label={text('本地终端','Local terminal')} title={text('本地终端','Local terminal')} onClick={()=>panelTo('terminal')}><SquareTerminal size={17}/></button>}
-        {!project.discovered && <><button className={`icon ${panel==='files'?'active':''}`} aria-label={text('项目文件','Project files')} aria-pressed={panel==='files'} title={text('项目文件','Project files')} onClick={()=>panelTo(panel==='files'?undefined:'files')}><FileIcon size={17}/></button>
-        <button className={`icon ${panel==='review'?'active':''}`} aria-label={text('查看变更','View changes')} aria-pressed={panel==='review'} title={text('查看变更','View changes')} onClick={()=>panelTo(panel==='review'?undefined:'review')}><FileDiff size={17}/></button></>}
-        <button className={`icon ${panel?'active':''}`} aria-label={text('右侧工作区','Right panel')} aria-expanded={!!panel} title={text('右侧工作区 ⌘J','Right panel ⌘J')} onClick={layout.toggle}><PanelRight size={17}/></button>
+        {snapshot.sync && <button type="button" className="icon" data-action="sync" title={text('同步 Pi 会话与模型','Sync Pi chats and models')} aria-label={text('同步 Pi 会话与模型','Sync Pi chats and models')} disabled={syncing} onClick={sync}><RefreshCw size={16} className={syncing?'spin':''}/></button>}
+        {terminal && <button type="button" className={`icon ${panel==='terminal'?'active':''}`} aria-label={text('本地终端','Local terminal')} title={text('本地终端','Local terminal')} onClick={()=>panelTo('terminal')}><SquareTerminal size={17}/></button>}
+        {!project.discovered && <><button type="button" className={`icon ${panel==='files'?'active':''}`} aria-label={text('项目文件','Project files')} aria-pressed={panel==='files'} title={text('项目文件','Project files')} onClick={()=>panelTo(panel==='files'?undefined:'files')}><FileIcon size={17}/></button>
+        <button type="button" className={`icon ${panel==='review'?'active':''}`} aria-label={text('查看变更','View changes')} aria-pressed={panel==='review'} title={text('查看变更','View changes')} onClick={()=>panelTo(panel==='review'?undefined:'review')}><FileDiff size={17}/></button></>}
+        <button type="button" className={`icon ${panel?'active':''}`} aria-label={text('右侧工作区','Right panel')} aria-expanded={!!panel} title={text('右侧工作区 ⌘J','Right panel ⌘J')} onClick={layout.toggle}><PanelRight size={17}/></button>
       </header>
       {snapshot.sync?.warning && <div className="sync-progress" role="status">{syncWarning(snapshot.sync,text)}</div>}
-      {!!(problem||error) && <div role="alert" className="banner">{feedback(problem||error)}<button disabled={pending} onClick={()=>{warn('');void navigation.reconcile();refresh()}}>{draft?.attempted?text('核对回执','Check receipt'):t('reload')}</button></div>}
-      <div className={`stage ${!id?'welcome':''}`}>
-        {!id ? <div className="heading">
+      {!!(problem||error) && <div role="alert" className="banner">{feedback(problem||error)}<button type="button" disabled={pending} onClick={()=>{warn('');void navigation.reconcile();refresh()}}>{draft?.attempted?text('核对回执','Check receipt'):t('reload')}</button></div>}
+      <div className={`stage ${id?'':'welcome'}`}>
+        {!id && <div className="heading">
           <h1>{t('welcome')}</h1>
           <Popup label={text('切换工作区','Switch workspace')} className="project-picker" trigger={<><Folder size={17}/><span className="ellipsis">{project.name}</span><ChevronDown size={15}/></>}>
             {snapshot.projects.map(p=><Choice key={p.id} checked={p.id===project.id} onPick={()=>newChat(p.id)}>{p.name}</Choice>)}
           </Popup>
-        </div> : current?.terminal ? <Terminal key={current.id} thread={current} refresh={refresh} stop={stop}/> : current ? <Suspense key={`conversation:${id}`} fallback={<div className="startup">{text('正在载入…','Loading…')}</div>}>
+        </div>}
+        {current?.terminal && <Terminal key={current.id} thread={current} refresh={refresh} stop={stop}/>}
+        {current&&!current.terminal && <Suspense key={`conversation:${id}`} fallback={<div className="startup">{text('正在载入…','Loading…')}</div>}>
           <Conversation thread={current} positions={positions}/>
-        </Suspense> : <div className="startup column missing-source">{error?text('无法打开会话','Cannot open chat'):removed?text('会话已移除或暂时不可读。','Chat removed or unavailable.'):text('正在载入…','Loading…')}
+        </Suspense>}
+        {id&&!current && <div className="startup column missing-source">{loadLabel}
           {(removed||error) && draft && <><small>{text('草稿仍然保留，可选择并拷贝全文。','Your draft is preserved. Select and copy it below.')}</small><textarea aria-label={text('保留的草稿','Saved draft')} readOnly value={draft.text}/></>}
         </div>}
         {current?.approval && <Approval key={current.approval.id} thread={current} refresh={refresh} demo={snapshot.demo}/>}
         {/* 线程与输入使用不同 key；重新挂载时只恢复模型和草稿，绝不静默恢复授权。 */}
-        {stale && current?.revision && <div className="banner stale" role="alert">{text('来源已更新，请先核对最新消息。','Source changed. Review the latest messages first.')}<button disabled={pending} onClick={()=>navigation.confirm(current.revision!)}>{text('确认使用新上下文','Use updated context')}</button></div>}
+        {draft?.recall && !pending && <details className="recall-backup column" open><summary>{text('撤回未确认，请核对队列。以下是备份，不会自动发送。','Recall unconfirmed. Check the queue. This backup will not be sent.')}</summary>
+          <textarea readOnly aria-label={text('撤回备份','Recall backup')} value={draft.recall.text}/>
+          <button type="button" className="chip" disabled={navigation.checkingRecall} onClick={()=>void navigation.checkRecall()}>{text('核对撤回回执','Check recall receipt')}</button>
+          <span role="status">{navigation.checkingRecall?text('核对中…','Checking…'):feedback(navigation.recallNotice)}</span>
+          <button type="button" className="chip" disabled={navigation.checkingRecall} onClick={navigation.abandonRecall}>{text('放弃备份，保留原草稿','Discard backup and keep original draft')}</button></details>}
+        {stale && current && !draft?.recall && <div className="banner stale" role="alert">{changedRun?text('运行轮次已变化，请核对草稿和发送方式。','Turn changed. Check your draft and delivery mode.'):text('来源已更新，请先核对最新消息。','Source changed. Review the latest messages first.')}<button type="button" disabled={pending} onClick={()=>navigation.confirm(current.revision,current.runId)}>{text('确认使用新上下文','Use updated context')}</button></div>}
         {(!id||current) && !current?.terminal && <Composer key={`composer:${key}`} selected={selected} stale={stale} choose={navigation.choose} revision={current?.revision}
-          data={snapshot} project={project} id={id} phase={current?.phase} runId={current?.runId} currentAccess={current?.access} pending={pending} shortcut={ui.shortcut} manageModels={()=>show('models')}
+          data={snapshot} project={project} id={id} phase={current?.phase} runId={current?.runId} currentAccess={current?.access} pending={draftLocked} shortcut={ui.shortcut}
+          recall={current&&!draft?.attempted?()=>navigation.recall(current,selected,refresh):undefined} manageModels={()=>show('models')}
           text={draft?.text??''} edit={edit} send={(input,side)=>navigation.send(input,refresh,side)} stop={stop} change={newChat} files={()=>panelTo('files')} skills={showSkills}/>}
         {!id && <div className="shortcuts column">
-          <button onClick={beginSearch}><MessageSquare size={15}/>{t('resume')}<ArrowRight size={14}/></button>
-          {project.discovered ? picker ? <button onClick={()=>picker.postMessage('choose')}><Folder size={15}/>{text('打开可信项目并启用编码工具','Open a trusted project and enable tools')}<ArrowRight size={14}/></button> : <small>{text('使用 --workspace 与 --tools 打开可信项目以启用编码。','Use --workspace and --tools for coding in a trusted project.')}</small> :
-            <button onClick={()=>panelTo('review')}><FileDiff size={15}/>{t('review')}<ArrowRight size={14}/></button>}
+          <button type="button" onClick={beginSearch}><MessageSquare size={15}/>{t('resume')}<ArrowRight size={14}/></button>
+          {project.discovered&&picker&&<button type="button" onClick={()=>picker.postMessage('choose')}><Folder size={15}/>{text('打开可信项目并启用编码工具','Open a trusted project and enable tools')}<ArrowRight size={14}/></button>}
+          {project.discovered&&!picker&&<small>{text('使用 --workspace 与 --tools 打开可信项目以启用编码。','Use --workspace and --tools for coding in a trusted project.')}</small>}
+          {!project.discovered&&<button type="button" onClick={()=>panelTo('review')}><FileDiff size={15}/>{t('review')}<ArrowRight size={14}/></button>}
         </div>}
       </div>
     </main>
     {panel && <Dock key={project.id} companion={navigation.companion} layout={layout} project={project} data={{...snapshot,threads}} current={current} open={to=>{layout.hide();open(to)}} insert={addFile}
-      pending={pending||inTerminal||Boolean(id&&!current)} pick={picker?()=>picker.postMessage('choose'):undefined}/>}
+      pending={draftLocked||inTerminal||Boolean(id&&!current)} pick={picker?()=>picker.postMessage('choose'):undefined}/>}
     {dialog==='search' && <Modal title={text('搜索会话','Search chats')} close={closeDialog}>
       <div className="search"><Search size={17}/><input placeholder={text('搜索会话标题','Search titles')} value={query} onChange={e=>search(e.target.value)} onKeyDown={e=>{
         if(e.key==='Enter'&&!e.nativeEvent.isComposing&&matches.length===1)open(matches[0])
       }}/></div>
       <div className="results">{!matches.length && <p className="empty">{text('没有找到会话','No matching chats')}</p>}
-      {matches.map(t=><button key={t.id} className="row" onClick={()=>open(t)}><MessageSquare size={15}/><span className="ellipsis">{t.title}</span><small>{projectName(t.project)}</small></button>)}</div>
+      {matches.map(t=><button type="button" key={t.id} className="row" onClick={()=>open(t)}><MessageSquare size={15}/><span className="ellipsis">{t.title}</span><small>{projectName(t.project)}</small></button>)}</div>
     </Modal>}
     {dialog==='drafts' && <Modal title={t('draft')} close={closeDialog}>
       <small>{text('草稿仅保存在当前标签页，服务重启后不会自动恢复。','Drafts stay in this tab and do not carry over to a restarted server.')}</small>
       <div className="results">{Object.entries(drafts).map(([k,item])=><div key={k} className="draft-row">
-        <button className="row" onClick={()=>{
+        <button type="button" className="row" onClick={()=>{
           if (!k.startsWith('side:')) {open(item.target);return}
           // 侧聊标签可能已经关闭。先定位项目，再从草稿目标恢复原线程，不把正文带入主对话。
           if (item.target.project!==project.id) newChat(item.target.project)
           show(undefined);if(mobile())hide(true)
           dock(item.target.project).open('side',item.target.id)
-        }}><span className="ellipsis">{k.startsWith('side:')?t('side')+' · ':''}{item.text}</span><small>{projectName(item.target.project)}</small></button>
-        <button className="icon" disabled={pending} title={text('丢弃草稿','Discard draft')} aria-label={text('丢弃草稿','Discard draft')} onClick={()=>navigation.discard(k)}><Trash2 size={14}/></button>
+        }}><span className="ellipsis">{k.startsWith('side:')?`${t('side')} · `:''}{item.text||item.recall?.text}</span><small>{projectName(item.target.project)}</small></button>
+        <button type="button" className="icon" disabled={pending||!!item.recall} title={text('丢弃草稿','Discard draft')} aria-label={text('丢弃草稿','Discard draft')} onClick={()=>navigation.discard(k)}><Trash2 size={14}/></button>
       </div>)}</div>
     </Modal>}
     {dialog && dialog!=='drafts' && dialog!=='search' && <Settings key={project.id} initial={dialog==='language'?'general':dialog} languageEntry={dialog==='language'} close={closeDialog} refresh={refresh}
       data={snapshot} project={project} pick={picker?()=>picker.postMessage('choose'):undefined} reset={()=>resize(null)}
-      insert={pending||inTerminal||Boolean(id&&!current)?undefined:name=>{
+      insert={draftLocked||inTerminal||Boolean(id&&!current)?undefined:name=>{
         edit(`/skill:${name} ${draft?.text?.replace(/^\/skill:\S+\s*/, '')??''}`);dismiss()
       }}/> }
-    {alerts.last&&<div className="reminder" role="status"><button disabled={!!dialog} onClick={()=>{
+    {alerts.last&&<div className="reminder" role="status"><button type="button" disabled={!!dialog} onClick={()=>{
       const thread=threads.find(item=>item.id===alerts.last?.thread)
       if(thread)open(thread);alerts.clear()
-    }}>{alerts.last.label}</button><button className="icon" aria-label={t('close')} onClick={alerts.clear}>×</button></div>}
+    }}>{alerts.last.label}</button><button type="button" className="icon" aria-label={t('close')} onClick={alerts.clear}>×</button></div>}
   </div></Interface.Provider>
 }
 
@@ -222,6 +239,6 @@ function Root() {
     document.documentElement.lang=locale;document.documentElement.dir=locale==='ar'?'rtl':'ltr'
   },[initial,locale])
   if(initial)return <App initial={initial}/>
-  return <main className="startup">{failed?<button className="primary" onClick={()=>location.reload()}>{text('连接失败，重新载入','Connection failed. Reload')}</button>:text('正在连接 Pi Workbench…','Connecting to Pi Workbench…')}</main>
+  return <main className="startup">{failed?<button type="button" className="primary" onClick={()=>location.reload()}>{text('连接失败，重新载入','Connection failed. Reload')}</button>:text('正在连接 Pi Workbench…','Connecting to Pi Workbench…')}</main>
 }
 createRoot(document.getElementById('root')!).render(<Root/>)

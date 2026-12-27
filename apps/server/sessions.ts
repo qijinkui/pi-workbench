@@ -6,7 +6,10 @@ import { getAgentDir, parseSessionEntries, SessionManager } from '@earendil-work
 import { levels, type Level, type Message, type Summary, type SyncInfo } from '../../packages/protocol'
 import { UserError } from './workbench'
 import { ProcessMeter } from './metrics'
+import { finishText } from './background'
 
+/** 持久化标记只用于识别背景边界、禁止递归侧聊和继承编码权限，不授予任何会话控制权。 */
+export const sideMarker='pi-workbench:side-v1'
 export const opaque=(value:string)=>createHash('sha256').update(value).digest('hex').slice(0,24)
 interface Source { path:string; cwd:string; session:string; info:Summary }
 type Activity=Map<string,NonNullable<Summary['external']>>
@@ -114,8 +117,12 @@ async function inspect(path:string,version:string,roots:string[],signal:AbortSig
   }
   // 同名的真实标题不能被当成占位符翻译，只有确实缺少名称和首条输入时才打标。
   const name=manager.getSessionName() || first
+  const side=branch.some(e=>e.type==='custom_message'&&e.customType===sideMarker||e.type==='custom'&&e.customType==='pi-web:side')
+  // 只有身份条目才代表子代理；父会话也会写同前缀的 -status、-result 和 -notification。
+  const noSide=branch.some(e=>e.type==='custom'&&e.customType==='pi-web:subagent')
   return {path,cwd,session,info:{id:`pi:${opaque(JSON.stringify([cwd,path,session]))}`,project:opaque(cwd),title:(name||'Pi 会话').slice(0,60),...(!name&&{untitled:true}),
-    updated:Number(stat.mtimeMs),phase:'done',revision:version,model,level,forked:!!manager.getHeader()?.parentSession}}
+    updated:Number(stat.mtimeMs),phase:'done',revision:version,model,level,forked:!!manager.getHeader()?.parentSession,
+    ...(side&&{side}),...(noSide&&{noSide})}}
 }
 
 /** 默认扫描 SDK 的一级项目目录；自定义 sessionDir 是平铺目录。限定工作区只枚举对应目录并再核对 header。 */
@@ -258,14 +265,21 @@ export class SessionIndex {
         meter.observe(m)
         if (m.role!=='assistant' || !Array.isArray(m.content)) continue
         // 工具之后的文本可能就是最终回答，不可将工具前后的文本拼起来再统一移到工具前面。
+        const fragments:Message[]=[]
         let body=''
-        const flush=()=>{if (body) out.push({role:'assistant',text:body});body=''}
+        const flush=()=>{
+          if(!body)return
+          const row:Message={role:'assistant',text:body}
+          out.push(row);fragments.push(row);body=''
+        }
         for (const p of m.content) {
           if (p?.type==='text' && typeof p.text==='string') body+=p.text
           else if (p?.type==='toolCall') {flush();out.push({role:'tool',text:p.name})}
           else if (p?.type==='thinking' && p.thinking) flush()
         }
         flush()
+        // 失败片段在原会话仍可查看，但与实时回答使用同一完整性判定，重启或普通派生不能丢掉标记。
+        finishText(fragments,m.stopReason)
       }
     }
     meter.finish(out)

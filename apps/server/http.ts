@@ -117,7 +117,13 @@ export async function server(driver: Driver, serveUI = true, desktopTicket?: str
     const {before,from} = req.query
     return bench.page(req.params.id,before===undefined ? undefined : Number(before),from===undefined ? undefined : Number(from),req.query.revision)
   })
-  app.get<{ Params: {key:string} }>('/api/receipt/:key', req => bench.receipt(req.params.key))
+  app.get<{ Params:{key:string};Querystring:{attempt?:string} }>('/api/receipt/:key',req=>bench.receipt(req.params.key,req.query.attempt))
+  // 背景只读本实例创建的不可变副本，不能凭任意来源 ID 读取父任务。撤回不会停止任务或决定审批。
+  app.get<{Params:{id:string}}>('/api/background/:id',req=>bench.background(req.params.id))
+  app.post<{Params:{id:string;run:string};Body:{revision:string;requestId:string}}>('/api/recall/:id/:run',(req,reply)=>{
+    bench.recall(req.params.id,req.params.run,req.body?.revision,req.body?.requestId)
+    return reply.code(204).send()
+  })
   app.post<{Body: Prompt}>('/api/prompt', (req, reply) => reply.code(202).send({ id: bench.start(req.body) }))
   app.post<{Params:{id:string};Body:{text:string;requestId:string}}>('/api/terminal/:id', (req, reply) =>
     reply.code(202).send({id:bench.command(req.params.id,req.body?.text,req.body?.requestId)}))

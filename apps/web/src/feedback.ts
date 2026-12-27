@@ -8,11 +8,12 @@ export type Translate=(zh:string,en:string)=>string
 
 /** 仅给前端自己产生的校验失败与服务端公开错误使用；不把 JSON 解析片段或异常栈显示在提示中。 */
 export class UiError extends Error {
-  constructor(readonly zh:string,readonly en:string){super(en)}
+  constructor(readonly zh:string,readonly en:string,readonly status?:number){super(en)}
 }
 function reason(value:string){return Object.hasOwn(reasons,value)?reasons[value as Problem]:value}
-export function responseError(value:unknown){
-  return typeof value==='string'&&value?new UiError(value,reason(value)):new UiError('请求失败','Request failed.')
+/** 保留 HTTP 状态以区分服务端拒绝和结果不明；既有展示与中英文映射不依赖状态码。 */
+export function responseError(value:unknown,status?:number){
+  return typeof value==='string'&&value?new UiError(value,reason(value),status):new UiError('请求失败','Request failed.',status)
 }
 /** 返回值可附带独立的恢复建议。未知网络错误不推断请求是否已受理。 */
 export function failure(error:unknown,zh='',en=''){

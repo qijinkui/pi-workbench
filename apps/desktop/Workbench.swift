@@ -389,7 +389,10 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
           case 10:if(input.value==='desktop-smoke')click('main .send');break;
           case 11:if(q('.steer-action')&&q('.follow-action')&&q('.stop-action'))type(input,'side-smoke');break;
           case 12:if(input.value==='side-smoke')click('.side-action');break;
-          case 13:if(q('.dock .question')?.innerText==='side-smoke')type(q('.side-compose textarea'),'side-draft');break;
+          case 13:if(q('.dock .question')?.innerText==='side-smoke'){
+            const details=q('.dock .frozen-context');if(!details)break;
+            if(!details.open){details.querySelector('summary').click();break}
+            if(details.querySelector('bdi')?.textContent==='desktop-smoke')type(q('.side-compose textarea'),'side-draft')}break;
           case 14:if(q('.side-compose textarea')?.value==='side-draft')click('[aria-label="关闭侧聊标签"]');break;
           case 15:click('.sidebar .action:nth-of-type(4)');break;
           case 16:click('.draft-row .row');break;
@@ -413,9 +416,20 @@ final class Workbench: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
                card.textContent!==params||!params.includes('README.md')||main.value!=='/main-草稿'||side.value!=='side-draft')return 'unsafe';
             if(q('.composer-wrap .notice')?.textContent.includes('Use Follow-up')&&q('[aria-label="Side message"]')&&
                q('[aria-label="Message"]')&&q('.approval .secondary')?.textContent==='Deny')click('.modal [aria-label="Close"]')}break;
-          case 27:if(!q('.settings'))click('.approval .secondary');break;
-          case 28:if(!q('.approval')&&q('main .send')&&q('main .tools')?.textContent.includes('Demo denied')&&
-            q('.side-compose textarea')?.value==='side-draft'&&input.value==='/main-草稿')return 'ok';break;
+          // 模拟审批作为屏障。验证两个快捷键分别入队、整批撤回拼接顺序和审批 DOM 身份，再明确拒绝。
+          case 27:if(!q('.settings'))type(input,'guide');break;
+          case 28:if(input.value==='guide'&&!q('.steer-action')?.disabled){window.pwStep++;
+            input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))}break;
+          case 29:if(input.value===''&&q('.steer-label'))type(input,'later');break;
+          case 30:if(input.value==='later'&&!q('.follow-action')?.disabled){window.pwStep++;
+            input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',altKey:true,bubbles:true,cancelable:true}))}break;
+          case 31:if(input.value===''&&q('.follow-label'))type(input,'/main-草稿');break;
+          case 32:if(input.value==='/main-草稿'&&q('.queue .recall')?.textContent==='Recall to input')click('.queue .recall');break;
+          case 33:if(!q('.queue')&&!input.readOnly&&input.value==='guide\\n\\nlater\\n\\n/main-草稿'){
+            if(q('.approval pre')!==window.original[2])return 'unsafe';type(input,'/main-草稿')}break;
+          case 34:if(input.value==='/main-草稿')click('.approval .secondary');break;
+          case 35:if(!q('.approval')&&q('main .send')&&q('main .tools')?.textContent.includes('Demo denied')&&
+            q('.side-compose textarea')?.value==='side-draft'&&input.value==='/main-草稿'&&q('.stale'))return 'ok';break;
         }
         return 'waiting'})()
         """

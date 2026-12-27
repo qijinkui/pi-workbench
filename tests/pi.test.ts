@@ -8,6 +8,7 @@ import { expect, it } from 'vitest'
 /** 在空 HOME 的独立进程中加载 SDK，避免继承个人凭据、项目设置和运行时单例。 */
 it.each([
   ['fixture','pi-fixture-ok','恢复上下文，派生会话且不改写原文件'],
+  ['running-fixture','running-context-recall-ok','冻结可见问答、真实 SDK 撤回和重建驱动后恢复侧聊边界'],
   ['management-fixture','management-steer-mcp-ok','模型与技能管理、MCP 双传输、Steer、Follow-up、侧聊隔离和进程回收'],
   ['gateway-fixture','gateway-isolation-ok','三种网关的双端口传输、故障闭锁、存储恢复和撤权期间的引导'],
   ['gateway-stream-fixture','gateway-streams-ok','三种网关探测与正式会话的认证、指令隔离和流式完整回复'],

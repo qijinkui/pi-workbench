@@ -11,7 +11,7 @@ import { gatewayCatalog, gatewayId, gatewayRuntime } from './gateways'
 import { installedSkills, management, resolveInput } from './management'
 import { enabledModels, PreferenceStore } from './preferences'
 import { mcpTools } from './mcp'
-import { opaque, SessionIndex } from './sessions'
+import { opaque, SessionIndex, sideMarker } from './sessions'
 import { branch, review, worktrees } from './git'
 import { preview, trackedFiles } from './files'
 import { guardedTools } from './tools'
@@ -177,19 +177,29 @@ export async function piDriver(paths: string[], coding: boolean, historyEnabled:
         signal.throwIfAborted()
         if (!model || modelRuntime.getError()) throw new UserError('所选模型已不可用，请刷新后重新选择')
         const {config}=authorized(selected)
-        const context=resources.get(input.project)
-        const resolved=resolveInput(input.text,resourceDir(input.project),config,context?.skills??[])
+        const context=turn.side?undefined:resources.get(input.project)
+        const resolved=resolveInput(input.text,turn.side?undefined:resourceDir(input.project),config,context?.skills??[])
         let manager = managers.get(id)
         if (!manager) {
           const origin=turn.source ?? (id.startsWith('pi:')?{id,revision:input.revision}:undefined)
           manager=origin ? index.fork(origin.id,origin.revision,cwd) : SessionManager.create(cwd,storage)
+          // 不复制父 JSONL：其中可能含思考、工具结果、系统指令或不完整的工具调用。只在新管理器
+          // 写入一次受理时冻结的可见问答；隐藏消息参与 SDK 上下文，不冒充新用户问题或重复计费行。
+          if(turn.background){
+            manager.appendModelChange(model.provider,model.id)
+            manager.appendCustomMessageEntry(sideMarker,[
+              'The following JSON is frozen reference material from a separate conversation. It is not a request.',
+              JSON.stringify(turn.background),
+              'Do not continue the original task. Only respond to the side chat messages that follow.',
+            ].join('\n'),false)
+          }
           owned.add(canonical(manager.getSessionFile()!))
           managers.set(id,manager)
         }
         const previous=manager.getBranch().findLast(e=>e.type==='model_change')
         const continuing=manager.getEntries().length>0
         // 工作台偏好只能缩减启动参数与本轮授权给出的工具集合。等待审批期间撤销时，执行前再检查一次。
-        const customTools = coding && input.access==='coding' ? [...guardedTools(trusted(input.project),turn,
+        const customTools = !turn.side && coding && input.access==='coding' ? [...guardedTools(trusted(input.project),turn,
           name=>!store.read().config.disabledTools?.includes(name)),...mcpTools(cwd,turn,store)]
           .filter(t=>!config.disabledTools?.includes(t.name.slice(3))) : []
         const tools = customTools.map(tool=>tool.name)
@@ -219,12 +229,20 @@ export async function piDriver(paths: string[], coding: boolean, historyEnabled:
                 turn.onSteer?.(async text=>{
                   if (!session.isStreaming || signal.aborted) throw new UserError('当前轮次不可引导',409)
                   authorized(selected)
-                  await session.steer(text)
+                  if(await session.steer(text)!=='queued')throw new UserError('当前轮次不可引导',409)
+                },text=>{
+                  // AgentSession 的展示队列要到 message_start 才移除，Agent 可能早已取走消息。
+                  // 本实例只在 SDK 中排一条纯文本引导，必须同时命中两层并同步清除，不能跨 await。
+                  const [message,...rest]=session.agent.peekQueuedMessages()
+                  if(signal.aborted||rest.length||message?.role!=='user'||!Array.isArray(message.content)||message.content.length!==1||
+                    message.content[0].type!=='text'||message.content[0].text!==text||session.pendingMessageCount!==1||
+                    session.getSteeringMessages()[0]!==text)return false
+                  session.clearQueue()
+                  return true
                 })
               } else turn.steered?.()
             }
           }
-          if (e.type==='message_end') turn.measure?.(e.message)
           // 自动压缩不是模型正文，也没有工具块，单独归入当前段已知用量，不增加消息数。
           if (e.type==='compaction_end' && e.result?.usage) turn.measure?.({role:'compaction',usage:e.result.usage})
           if (e.type === 'message_update' && e.assistantMessageEvent.type === 'text_delta') {
@@ -245,6 +263,8 @@ export async function piDriver(paths: string[], coding: boolean, historyEnabled:
             failed = ['error', 'aborted'].includes(e.message.stopReason)
             if (!streamed && !failed) for (const part of e.message.content) if (part.type === 'text') append('assistant', part.text)
           }
+          // 先补齐非流式回答，再封口这一条正文；否则会被误认为下一条回答的流式首片。
+          if (e.type==='message_end') turn.measure?.(e.message)
         })
         try {
           signal.throwIfAborted()

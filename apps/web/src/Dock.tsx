@@ -78,7 +78,7 @@ function Companion({data,id,project,open,terminal,companion}:{data:Snapshot;id:s
     <header><strong className="ellipsis">{data.threads.find(item=>item.id===id)?.title??heading(t,text)}</strong><span className="spacer"/><button className="chip" onClick={()=>open({project,id})}>{text('在主区打开','Open in main pane')}<ExternalLink size={13}/></button></header>
     {(problem||error) && <div className="notice">{show(problem||error)}</div>}
     {terminal?<Terminal thread={t} refresh={refresh} stop={stop}/>:<>
-      <small className="side-hint">{t.access==='coding'?text('当前轮逐次审批 · 侧聊发送仅对话','Current turn asks each time · side messages are chat only'):text('独立会话 · 仅对话','Separate chat · no tools')} · {allowed&&t.level?`${t.model} · ${text(levelsCN[t.level],t.level)}`:text('请在主区重新选择模型','Choose a model in the main pane')}</small>
+      <small className="side-hint">{t.side?text('背景已冻结 · 仅对话','Frozen context · no tools'):t.access==='coding'?text('当前轮逐次审批 · 侧聊发送仅对话','Current turn asks each time · side messages are chat only'):text('独立会话 · 仅对话','Separate chat · no tools')} · {allowed&&t.level?`${t.model} · ${text(levelsCN[t.level],t.level)}`:text('请在主区重新选择模型','Choose a model in the main pane')}</small>
       {t.waiting && <div className="banner">{text('有操作待审批，请在主区打开此会话处理。','Open this chat in the main pane to review a pending action.')}</div>}
       <Suspense fallback={<div className="startup">{text('加载中…','Loading…')}</div>}><Conversation thread={t} positions={positions}/></Suspense>
       {draft && side?.changed && <div className="banner stale">{text('原草稿：','Draft: ')}{draft.choice.model} · {text(levelsCN[draft.choice.level],draft.choice.level)}

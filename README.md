@@ -20,7 +20,24 @@ Open **http://127.0.0.1:31415** on a trusted single-user machine. With no argume
 
 The app follows saved messages and reads activity IDs from the optional local Pi Web status endpoint. It cannot observe unsaved tokens or approve or stop another process's work. Continuing an external thread creates a separate session. Use the refresh button to rescan sessions and models. If the model or thinking level becomes unavailable, choose a replacement before sending. If the source changes while you write, review the new context and confirm it. If it disappears, open the draft to copy its full text.
 
-## Settings in 0.5.1
+## While a task runs (0.5.2)
+
+Start a task in Workbench and type in the main composer. You don't need coding access to use these controls.
+
+| Goal | Action | What happens |
+| --- | --- | --- |
+| Ask a separate question | **Speech bubble +** | Sends the text to a new chat in the right pane, with a frozen copy of recent visible conversation text. The parent keeps running. |
+| Change the next step | **Steer** · Enter | One plain-text message waits for the current response and tools. It keeps the model, reasoning level and approvals. |
+| Ask for another turn | **Follow-up** · Option/Alt+Enter | Up to eight messages run in order as chat-only turns. Stopping, truncation or failure halts the queue. |
+| Edit pending messages | **Recall to input** | Moves the pending steer and follow-ups ahead of your draft, separated by blank lines. Nothing is sent automatically. |
+
+The bubble includes up to 100 complete messages and 60,000 UTF-16 code units, not tool events, pending requests or partial answers. Text you inserted into messages may include file contents. Expand the context in a new side chat to inspect it. Its saved history retains that context. To send only your new text, use **+ → Send without context**. Contextual side chats cannot run tools or create another contextual side chat. Review the destination before sharing with a different model.
+
+You can swap the shortcuts in **Settings → General**. If your send key requires ⌘/Ctrl, keep that modifier. Check the queue before retrying. If a receipt is missing, keep the recovery copy and check again. A changed turn requires a draft review. **Stop** cancels only the selected run and does not undo completed work.
+
+**Pi active** means another process owns the task. Use the original Pi Web window for steering, follow-ups, approvals or stopping. Workbench can start a side chat from verified saved messages or continue in a copy. Neither action controls the external task.
+
+## Settings
 
 Open **Settings → General → Language** (⌘/Ctrl+,) or click the current language in the sidebar. Choose a language or **System**, then **Save settings**. If MCP sign-in is pending, finish or cancel it in Settings first.
 
@@ -64,8 +81,7 @@ corepack pnpm start --workspace /absolute/path/to/a/trusted/project --history --
 ## Workflow
 
 - Navigate by project or search by title. Drafts, pins and aliases belong to the current tab and service instance. Changes to these labels never rename a Pi file.
-- During a run, Enter steers the same session after the current tools finish, with the same approvals. Alt+Enter queues a **Follow-up**. Swap the shortcuts in Settings. Up to eight follow-ups run in order as new chat-only turns. Stopping, truncation or failure halts the queue. On lost responses the client checks the original receipt instead of automatically replaying a request.
-- Use the speech bubble plus button for a separate chat without the main transcript. Recover its draft in the draft list. Stop affects only the selected run. Open the right workspace with ⌘/Ctrl+J for activity, usage, changes, files, terminal and a script-disabled HTTPS preview. Sites may refuse embedding.
+- Closing a side tab doesn't cancel the task. Recover its draft in the draft list. Open the right workspace with ⌘/Ctrl+J for activity, usage, changes, files, terminal and a script-disabled HTTPS preview. Sites may refuse embedding.
 - Expand process statistics for recorded token and cache usage. The collapsed price excludes the separate final answer. Expanded estimates include the answer and attributable tool and compaction usage, not a complete provider invoice.
 - Inspect tracked UTF-8 files up to 256 KiB. Hidden paths, symlinks and common key filenames are excluded. This is not a secret scanner. Git review shows tracked changes against HEAD and untracked names, without staging or restoring files.
 - Run `corepack pnpm accept` for type checking, a Web build, isolated Git and SDK tests with a scripted local provider, and a production dependency audit. `corepack pnpm accept:mac` also builds and verifies a relocated Mac bundle, including a WebKit model switch, fork, language changes during approval, and four launches to verify saved English and Chinese settings. Rebuild and restart after UI changes.

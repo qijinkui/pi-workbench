@@ -43,4 +43,9 @@
   .composer-bar .model { flex:1; min-width:0; justify-content:flex-end }
   .approval { max-height:38dvh }
 }
-@media(max-height:545px) { .stage:not(.welcome) { overflow:auto } .approval { flex-shrink:0; max-height:32dvh } .conversation { min-height:66px } }
+/* 队列、长草稿、横幅和审批可能同时存在，不能按设备高度推断剩余空间。仅超高时允许整栏滚动，
+   保留审批和少量对话的可达高度，避免 flex 将它们压扁或把停止按钮挤出页面。 */
+.stage:not(.welcome) { overflow:auto }
+.stage > :is(.approval,.recall-backup,.stale) { flex-shrink:0 }
+.stage > .conversation { min-height:66px }
+@media(max-height:545px) { .approval { max-height:32dvh } }

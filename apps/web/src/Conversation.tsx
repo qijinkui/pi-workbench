@@ -1,8 +1,8 @@
-import { memo, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowDown, ChevronRight, LoaderCircle, Wrench } from 'lucide-react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { busy, type Page, type Thread, type Message } from '../../../packages/protocol'
+import { busy, type Background, type Page, type Thread, type Message } from '../../../packages/protocol'
 import { api } from './state'
 import { Usage, summary } from './Usage'
 import {useText} from './locale'
@@ -17,6 +17,28 @@ const Answer = memo(function Answer({ text,image }: { text: string;image:string 
     a: ({ href, children }) => href && /^https?:\/\//i.test(href) ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <span>{children}</span>,
   }}>{text}</Markdown></div>
 })
+
+/** 仅点开展示时读取本侧聊的不可变背景。切线程、收起或卸载即取消，不能从现有父线程补写背景。 */
+function FrozenContext({id}:{id:string}) {
+  const {text}=useText()
+  const [open,toggle]=useState(false),[data,set]=useState<Background>(),[failed,fail]=useState(false)
+  useEffect(()=>{
+    if(!open||data)return
+    const controller=new AbortController()
+    fail(false)
+    void api<Background>(`background/${encodeURIComponent(id)}`,undefined,controller.signal)
+      .then(value=>{if(!controller.signal.aborted)set(value)})
+      .catch(()=>{if(!controller.signal.aborted)fail(true)})
+    return ()=>controller.abort()
+  },[open,id,data])
+  return <details className="frozen-context" onToggle={e=>toggle(e.currentTarget.open)}>
+    <summary><ChevronRight size={14}/>{text('查看侧聊开始时的背景','View context at the start of this side chat')}</summary>
+    {open&&(!data?<small>{failed?text('读取失败，重新展开可重试。','Could not load. Reopen to retry.'):text('正在读取…','Loading…')}</small>:<>
+      {data.omitted&&<small>{text('更早的内容未带入。','Earlier messages were not included.')}</small>}
+      {data.items.map((item,i)=><p key={i}><strong>{item.role==='user'?text('你','You'):'Pi'}</strong> · <bdi>{item.text}</bdi></p>)}
+    </>)}
+  </details>
+}
 
 /** 按首次调用聚合连续工具，保留回答与调用的实际顺序。 */
 function Rows({messages}:{messages:Message[]}) {
@@ -137,6 +159,7 @@ export function Conversation({ thread, positions }: { thread: Thread; positions:
             <button onClick={()=>read()}>{text('最新','Latest')}</button></>}
           {error && <small>{text('读取历史失败，请重试','Could not read history. Try again.')}</small>}
         </div>}
+        {thread.hasBackground&&!visible.offset&&<FrozenContext key={thread.id} id={thread.id}/>}
         <Timeline page={visible} live={!page && !!thread.external}/>
         {!page && thread.external && <div className="activity"><LoaderCircle size={15} className="spin"/>Pi Web · {thread.external==='waiting'?text('等待输入','Waiting for input'):thread.external==='subagents'?text('子代理运行中','Subagents active'):text('运行中','Active')} · {text('跟随已保存消息，操作请回原窗口','Saved messages only. Use the original window for controls.')}</div>}
         {!page && !thread.waiting && busy(thread.phase) && <div className="activity"><LoaderCircle className="spin" size={15}/>{thread.phase === 'stopping' ? text('正在停止…','Stopping…') : text('正在处理…','Working…')}</div>}
